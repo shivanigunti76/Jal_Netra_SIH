@@ -8,7 +8,6 @@
 # testing
 /coverage
 *.pth
-backend/weights/
 /newenv
 # production
 /build

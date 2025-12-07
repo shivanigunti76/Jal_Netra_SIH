@@ -564,14 +564,72 @@ def enhance_detect_video():
     frame_tmp = os.path.join(temp_dir, f"enh_frame_{ts}.png")
     preview_path = None
 
+    # Metric accumulators
+    psnr_vals, ssim_vals, uqi_vals = [], [], []
+    # Detection confidence accumulators
+    det_conf_vals = []
+
+    # Simple preprocessing utilities
+    def _auto_white_balance(img_bgr):
+        # Gray-world assumption
+        img = img_bgr.astype(np.float32)
+        mean_b, mean_g, mean_r = img[...,0].mean(), img[...,1].mean(), img[...,2].mean()
+        mean_gray = (mean_b + mean_g + mean_r) / 3.0
+        scale_b = mean_gray / (mean_b + 1e-6)
+        scale_g = mean_gray / (mean_g + 1e-6)
+        scale_r = mean_gray / (mean_r + 1e-6)
+        img[...,0] *= scale_b
+        img[...,1] *= scale_g
+        img[...,2] *= scale_r
+        img = np.clip(img, 0, 255).astype(np.uint8)
+        return img
+
+    def _red_compensation(img_bgr, gain=1.15):
+        img = img_bgr.astype(np.float32)
+        img[...,2] *= gain
+        img = np.clip(img, 0, 255).astype(np.uint8)
+        return img
+
+    def _estimate_haze(img_bgr):
+        # Use dark channel prior proxy: lower dark channel mean -> less haze; higher -> more haze
+        min_channel = np.min(img_bgr, axis=2)
+        dc_mean = float(min_channel.mean()) / 255.0
+        # Also consider contrast
+        gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+        contrast = float(gray.std()) / 255.0
+        # Haze score: high when dc_mean high and contrast low
+        return dc_mean * (1.0 - contrast)
+
+    def _adaptive_thresholds(haze_score):
+        # Base thresholds
+        conf = 0.25
+        iou = 0.45
+        # If haze is high, lower confidence to allow detections
+        if haze_score > 0.3:
+            conf = 0.2
+        if haze_score > 0.5:
+            conf = 0.15
+        # Slightly raise IoU in clearer scenes
+        if haze_score < 0.15:
+            iou = 0.5
+        return conf, iou
+
     frame_idx = 0
     try:
         while True:
             ok, frame = cap.read()
             if not ok:
                 break
-            # Enhance frame
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            # Automatic preprocessing (no toggles): AWB + red compensation
+            pre_bgr = _auto_white_balance(frame)
+            pre_bgr = _red_compensation(pre_bgr)
+
+            # Estimate haze and set adaptive thresholds
+            haze_score = _estimate_haze(pre_bgr)
+            conf_thres, iou_thres = _adaptive_thresholds(haze_score)
+
+            # Enhance frame (model expects RGB)
+            rgb = cv2.cvtColor(pre_bgr, cv2.COLOR_BGR2RGB)
             pil = Image.fromarray(rgb)
             in_tensor = transform(pil).unsqueeze(0)
             with torch.no_grad():
@@ -584,12 +642,13 @@ def enhance_detect_video():
             yolo_run(
                 weights=weights_local,
                 source=frame_tmp,
-                conf_thres=0.25,
-                iou_thres=0.45,
+                conf_thres=conf_thres,
+                iou_thres=iou_thres,
                 project=run_dir,
                 name=exp_name,
                 exist_ok=True,
                 nosave=False,
+                save_txt=True,
             )
 
             # Read annotated result (same filename within exp folder)
@@ -606,6 +665,65 @@ def enhance_detect_video():
             else:
                 # If YOLO didn't save, write enhanced frame
                 writer.write(cv2.cvtColor(np.array(enh_pil), cv2.COLOR_RGB2BGR))
+
+            # Metrics per-frame comparing enhanced vs input
+            import torch as _torch
+            def _tensor_from_pil(pil_img):
+                t = transform(pil_img).unsqueeze(0).squeeze(0)
+                t = (t * 0.5) + 0.5
+                return t.clamp(0, 1)
+            def _psnr(a, b, max_val=1.0):
+                mse = _torch.mean((a - b) ** 2)
+                if mse.item() == 0:
+                    return 100.0
+                return (20 * _torch.log10(_torch.tensor(max_val)) - 10 * _torch.log10(mse)).item()
+            def _ssim(a, b):
+                C1 = 0.01 ** 2
+                C2 = 0.03 ** 2
+                vals = []
+                for c in range(a.shape[0]):
+                    ax = a[c]; bx = b[c]
+                    mu_x = _torch.mean(ax); mu_y = _torch.mean(bx)
+                    sigma_x = _torch.var(ax); sigma_y = _torch.var(bx)
+                    sigma_xy = _torch.mean((ax - mu_x) * (bx - mu_y))
+                    num = (2 * mu_x * mu_y + C1) * (2 * sigma_xy + C2)
+                    den = (mu_x ** 2 + mu_y ** 2 + C1) * (sigma_x + sigma_y + C2)
+                    ssim_c = (num / (den + 1e-12)).clamp(0, 1)
+                    vals.append(ssim_c)
+                return _torch.stack(vals).mean().item()
+            def _uqi(a, b):
+                vals = []
+                for c in range(a.shape[0]):
+                    ax = a[c].flatten(); bx = b[c].flatten()
+                    mu_x = _torch.mean(ax); mu_y = _torch.mean(bx)
+                    sigma_x = _torch.var(ax); sigma_y = _torch.var(bx)
+                    cov_xy = _torch.mean((ax - mu_x) * (bx - mu_y))
+                    num = 4 * mu_x * mu_y * cov_xy
+                    den = (mu_x ** 2 + mu_y ** 2) * (sigma_x + sigma_y)
+                    uqi_c = (num / (den + 1e-12)).clamp(-1, 1)
+                    vals.append(uqi_c)
+                return _torch.stack(vals).mean().item()
+            in_den = _tensor_from_pil(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
+            out_den = _tensor_from_pil(enh_pil)
+            psnr_vals.append(_psnr(out_den, in_den))
+            ssim_vals.append(_ssim(out_den, in_den))
+            uqi_vals.append(_uqi(out_den, in_den))
+
+            # Parse detection confidences from labels if present
+            labels_dir = os.path.join(run_dir, exp_name, 'labels')
+            label_file = os.path.splitext(os.path.basename(frame_tmp))[0] + '.txt'
+            label_path = os.path.join(labels_dir, label_file)
+            if os.path.exists(label_path):
+                try:
+                    with open(label_path, 'r') as lf:
+                        for line in lf:
+                            parts = line.strip().split()
+                            # yolov5 txt format: class x y w h conf (conf may be present depending on version)
+                            if len(parts) >= 6:
+                                conf = float(parts[5])
+                                det_conf_vals.append(conf)
+                except Exception:
+                    pass
 
             frame_idx += 1
     finally:
@@ -626,6 +744,16 @@ def enhance_detect_video():
     except Exception:
         pass
 
+    # Aggregate metrics
+    def _safe_mean(vals):
+        return round(float(sum(vals))/max(len(vals),1), 3) if vals else 0.0
+    det_conf_summary = {
+        "avg": _safe_mean(det_conf_vals),
+        "min": round(min(det_conf_vals), 3) if det_conf_vals else 0.0,
+        "max": round(max(det_conf_vals), 3) if det_conf_vals else 0.0,
+        "count": len(det_conf_vals)
+    }
+
     return jsonify({
         "flow": "enhance->detect(video)",
         "video_out": f"/outputs/{out_name}",
@@ -633,10 +761,9 @@ def enhance_detect_video():
         "runs_dir": os.path.join(run_dir, exp_name),
         "weights": weights_local,
         "frames": frame_idx,
+        "metrics": {"psnr": _safe_mean(psnr_vals), "ssim": _safe_mean(ssim_vals), "uqi": _safe_mean(uqi_vals)},
+        "detection_confidence": det_conf_summary,
     })
-
-    # Accumulators for metrics
-    psnr_vals, ssim_vals, uqi_vals = [], [], []
 
     # Local helpers reuse same logic as image endpoint
     import torch as _torch
