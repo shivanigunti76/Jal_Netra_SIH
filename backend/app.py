@@ -12,9 +12,17 @@ import cv2
 from werkzeug.utils import secure_filename
 import imageio
 import struct
+import sys
+
+# Add yolov5 directory to Python path
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), 'threat/yolov5')))
+# Prioritize local models directory over any site-packages 'models'
+_MODELS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), 'models'))
+if _MODELS_DIR not in sys.path:
+    sys.path.insert(0, _MODELS_DIR)
 
 # App
-app = Flask(__name__)
+app = Flask(__name__, static_folder="outputs")
 CORS(app, resources={r"/*": {"origins": ["http://localhost:3000", "http://127.0.0.1:3000"]}})
 
 # ========= 1. LOAD MODEL ONCE ==========
@@ -27,7 +35,26 @@ use_att_down = True
 img_height = 256
 img_width = 256
 
-from models.raune_net import RauneNet
+# Robustly import RauneNet from local models even if a 3rd-party 'models' exists
+try:
+    from models.raune_net import RauneNet  # prefer absolute if it resolves to our local folder
+except Exception:
+    try:
+        # Fallback: import directly from file to avoid top-level package name conflicts
+        import importlib.util
+        _raune_path = os.path.join(_MODELS_DIR, 'raune_net.py')
+        spec = importlib.util.spec_from_file_location('raune_net', _raune_path)
+        _raune_mod = importlib.util.module_from_spec(spec)
+        assert spec is not None and spec.loader is not None
+        spec.loader.exec_module(_raune_mod)
+        RauneNet = _raune_mod.RauneNet
+    except Exception as _e:
+        raise ImportError(f"Failed to import RauneNet from {_MODELS_DIR}: {_e}")
+# Threat detection (YOLOv5 wrapper)
+try:
+    from threat.inference import UnderwaterDetector
+except Exception:
+    UnderwaterDetector = None
 
 # Try to instantiate model to match saved weights strictly
 def _build_model_matching_weights():
@@ -62,6 +89,26 @@ def _build_model_matching_weights():
 
 model = _build_model_matching_weights()
 model.eval()
+
+# Initialize detector if available
+detector = None
+def _get_detector():
+    global detector
+    if detector is not None:
+        return detector
+    if UnderwaterDetector is None:
+        return None
+    weights_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'threat', 'weights', 'best.pt')
+    if not os.path.exists(weights_path):
+        print(f"Warning: detector weights not found at {weights_path}")
+        return None
+    try:
+        # Ensure working directory friendly to torch.hub (internet may be required on first run)
+        detector = UnderwaterDetector(weights_path=weights_path, conf_threshold=0.25, iou_threshold=0.45)
+        return detector
+    except Exception as e:
+        print(f"Warning: failed to initialize UnderwaterDetector: {e}")
+        return None
 
 # ========= 2. FILE PROCESSING FUNCTIONS ==========
 def is_sonar_file(filename):
@@ -262,6 +309,168 @@ def enhance_image():
         "file_exists": os.path.exists(file_path)
     })
 
+@app.route("/enhance_detect", methods=["POST"])
+def enhance_then_detect_image():
+    """Enhance an uploaded image and run threat detection on the enhanced result."""
+    if "image" not in request.files:
+        return jsonify({"error": "No image uploaded"}), 400
+    # Use local YOLOv5 detect.py; no detector object required
+
+    file = request.files["image"]
+    img = Image.open(file.stream).convert("RGB")
+
+    # Enhance via Raune
+    in_tensor = transform(img).unsqueeze(0)
+    with torch.no_grad():
+        out_tensor = model(in_tensor)
+    out_t = (out_tensor.squeeze(0) * 0.5 + 0.5).clamp(0, 1)
+    enhanced_pil = transforms.ToPILImage()(out_t)
+
+    # Save temporary enhanced image for detector
+    backend_dir = os.path.dirname(os.path.abspath(__file__))
+    temp_dir = os.path.join(backend_dir, "temp")
+    os.makedirs(temp_dir, exist_ok=True)
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    temp_enh_path = os.path.join(temp_dir, f"enh_tmp_{ts}.png")
+    enhanced_pil.save(temp_enh_path)
+
+    # Run local YOLOv5 detect using repository code (no torch.hub)
+    try:
+        import sys
+        yolo_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'threat', 'yolov5')
+        if yolo_root not in sys.path:
+            sys.path.append(yolo_root)
+        from detect import run as yolo_run
+        weights_local = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'threat', 'weights', 'best.pt')
+        # Execute detection on the ENHANCED image only
+        # Route results to a deterministic folder for easy lookup
+        runs_dir = os.path.join(backend_dir, 'threat', 'yolov5', 'runs', 'detect')
+        exp_name = f"enh_{ts}"
+        yolo_run(
+            weights=weights_local,
+            source=temp_enh_path,
+            conf_thres=0.25,
+            iou_thres=0.45,
+            project=runs_dir,
+            name=exp_name,
+            exist_ok=True,
+            nosave=False,
+        )
+    except Exception as e:
+        return jsonify({"error": f"YOLOv5 local detection failed: {e}"}), 500
+
+    # Save enhanced image to outputs
+    outputs_dir = os.path.join(backend_dir, "outputs")
+    os.makedirs(outputs_dir, exist_ok=True)
+    enh_out_path = os.path.join(outputs_dir, f"enhanced_{ts}.png")
+    enhanced_pil.save(enh_out_path)
+
+    # Prepare annotated path (YOLOv5 saves using the same filename in the project/name directory)
+    annotated_path = os.path.join(runs_dir, exp_name, os.path.basename(temp_enh_path))
+    if not os.path.exists(annotated_path):
+        # Fallback: scan the run folder if exact path not found
+        try:
+            if os.path.isdir(os.path.join(runs_dir, exp_name)):
+                for root, _, files in os.walk(os.path.join(runs_dir, exp_name)):
+                    for f in files:
+                        if f.lower().endswith((".png", ".jpg", ".jpeg")):
+                            annotated_path = os.path.join(root, f)
+                            raise StopIteration
+        except StopIteration:
+            pass
+        except Exception as e:
+            print(f"Failed to locate annotated detection image in fallback scan: {e}")
+
+    # Build base64 for enhanced image
+    bio = io.BytesIO()
+    enhanced_pil.save(bio, format='PNG')
+    bio.seek(0)
+    b64_image = base64.b64encode(bio.read()).decode('utf-8')
+
+    # Build base64 for annotated image (if available)
+    annotated_b64 = None
+    try:
+        if annotated_path and os.path.exists(annotated_path):
+            with open(annotated_path, 'rb') as f:
+                annotated_b64 = base64.b64encode(f.read()).decode('utf-8')
+    except Exception as e:
+        print(f"Failed to encode annotated image: {e}")
+
+    # Compute metrics similar to /enhance (PSNR, SSIM, UQI) comparing enhanced vs input
+    import torch as _torch
+
+    def _tensor_from_pil(pil_img):
+        t = transform(pil_img).unsqueeze(0).squeeze(0)
+        # denorm to [0,1]
+        t = (t * 0.5) + 0.5
+        return t.clamp(0, 1)
+
+    def _psnr(a, b, max_val=1.0):
+        mse = _torch.mean((a - b) ** 2)
+        if mse.item() == 0:
+            return 100.0
+        return (20 * _torch.log10(_torch.tensor(max_val)) - 10 * _torch.log10(mse)).item()
+
+    def _ssim(a, b):
+        C1 = 0.01 ** 2
+        C2 = 0.03 ** 2
+        vals = []
+        for c in range(a.shape[0]):
+            ax = a[c]
+            bx = b[c]
+            mu_x = _torch.mean(ax)
+            mu_y = _torch.mean(bx)
+            sigma_x = _torch.var(ax)
+            sigma_y = _torch.var(bx)
+            sigma_xy = _torch.mean((ax - mu_x) * (bx - mu_y))
+            num = (2 * mu_x * mu_y + C1) * (2 * sigma_xy + C2)
+            den = (mu_x ** 2 + mu_y ** 2 + C1) * (sigma_x + sigma_y + C2)
+            ssim_c = (num / (den + 1e-12)).clamp(0, 1)
+            vals.append(ssim_c)
+        return _torch.stack(vals).mean().item()
+
+    def _uqi(a, b):
+        vals = []
+        for c in range(a.shape[0]):
+            ax = a[c].flatten()
+            bx = b[c].flatten()
+            mu_x = _torch.mean(ax)
+            mu_y = _torch.mean(bx)
+            sigma_x = _torch.var(ax)
+            sigma_y = _torch.var(bx)
+            cov_xy = _torch.mean((ax - mu_x) * (bx - mu_y))
+            num = 4 * mu_x * mu_y * cov_xy
+            den = (mu_x ** 2 + mu_y ** 2) * (sigma_x + sigma_y)
+            uqi_c = (num / (den + 1e-12)).clamp(-1, 1)
+            vals.append(uqi_c)
+        return _torch.stack(vals).mean().item()
+
+    in_den = _tensor_from_pil(img)
+    out_den = _tensor_from_pil(enhanced_pil)
+    psnr_val = _psnr(out_den, in_den)
+    ssim_val = _ssim(out_den, in_den)
+    uqi_val = _uqi(out_den, in_den)
+
+    # Cleanup temp
+    try:
+        os.remove(temp_enh_path)
+    except Exception:
+        pass
+
+    # Return
+    return jsonify({
+        "flow": "enhance->detect",
+        "enhanced_image": f"data:image/png;base64,{b64_image}",
+        "enhanced_file": enh_out_path,
+        "annotated_file": annotated_path,
+        "annotated_image": (f"data:image/png;base64,{annotated_b64}" if annotated_b64 else None),
+        # Provide a web-accessible URL for annotated file if base64 is unavailable
+        "annotated_url": (f"/detect_download?path={annotated_path}" if annotated_path and os.path.exists(annotated_path) else None),
+        "detector": "yolov5-local",
+        "weights": weights_local,
+        "metrics": {"psnr": round(psnr_val, 3), "ssim": round(ssim_val, 3), "uqi": round(uqi_val, 3)},
+    })
+
 @app.route("/enhance_video", methods=["POST"])
 def enhance_video():
     """Enhance an uploaded video frame-by-frame and return a downloadable file path.
@@ -304,6 +513,127 @@ def enhance_video():
         format="FFMPEG",
         ffmpeg_params=["-pix_fmt", "yuv420p", "-movflags", "+faststart"],
     )
+
+@app.route("/enhance_detect_video", methods=["POST"])
+def enhance_detect_video():
+    """Enhance an uploaded video frame-by-frame and run YOLOv5 on enhanced frames.
+    Returns output video path and a preview annotated frame.
+    """
+    if "video" not in request.files:
+        return jsonify({"error": "No video uploaded"}), 400
+
+    up = request.files["video"]
+    filename = secure_filename(up.filename) if up.filename else "video.mp4"
+    if not is_video_file(filename):
+        return jsonify({"error": f"Unsupported video format: {filename}"}), 400
+
+    backend_dir = os.path.dirname(os.path.abspath(__file__))
+    temp_dir = os.path.join(backend_dir, "temp")
+    os.makedirs(temp_dir, exist_ok=True)
+    src_path = os.path.join(temp_dir, filename)
+    up.save(src_path)
+
+    cap = cv2.VideoCapture(src_path)
+    if not cap.isOpened():
+        return jsonify({"error": "Failed to open video"}), 400
+
+    fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640)
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 480)
+
+    # Output video with detections
+    outputs_dir = os.path.join(backend_dir, "outputs")
+    os.makedirs(outputs_dir, exist_ok=True)
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    out_name = f"enh_detect_{ts}.mp4"
+    out_path = os.path.join(outputs_dir, out_name)
+
+    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+    writer = cv2.VideoWriter(out_path, fourcc, fps, (width, height))
+
+    # Prepare YOLO environment
+    yolo_root = os.path.join(backend_dir, 'threat', 'yolov5')
+    if yolo_root not in sys.path:
+        sys.path.append(yolo_root)
+    from detect import run as yolo_run
+    weights_local = os.path.join(backend_dir, 'threat', 'weights', 'best.pt')
+    run_dir = os.path.join(backend_dir, 'threat', 'yolov5', 'runs', 'detect')
+    exp_name = f"enh_vid_{ts}"
+
+    # Temporary enhanced frame path
+    frame_tmp = os.path.join(temp_dir, f"enh_frame_{ts}.png")
+    preview_path = None
+
+    frame_idx = 0
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            # Enhance frame
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            pil = Image.fromarray(rgb)
+            in_tensor = transform(pil).unsqueeze(0)
+            with torch.no_grad():
+                out_tensor = model(in_tensor)
+            out_t = (out_tensor.squeeze(0) * 0.5 + 0.5).clamp(0, 1)
+            enh_pil = transforms.ToPILImage()(out_t)
+            enh_pil.save(frame_tmp)
+
+            # Run YOLO on enhanced frame; save detections into run dir
+            yolo_run(
+                weights=weights_local,
+                source=frame_tmp,
+                conf_thres=0.25,
+                iou_thres=0.45,
+                project=run_dir,
+                name=exp_name,
+                exist_ok=True,
+                nosave=False,
+            )
+
+            # Read annotated result (same filename within exp folder)
+            ann_path = os.path.join(run_dir, exp_name, os.path.basename(frame_tmp))
+            if os.path.exists(ann_path):
+                annotated = cv2.imread(ann_path)
+                if annotated is not None:
+                    writer.write(annotated)
+                    if preview_path is None:
+                        preview_path = ann_path
+                else:
+                    # Fallback: write enhanced frame if reading failed
+                    writer.write(cv2.cvtColor(np.array(enh_pil), cv2.COLOR_RGB2BGR))
+            else:
+                # If YOLO didn't save, write enhanced frame
+                writer.write(cv2.cvtColor(np.array(enh_pil), cv2.COLOR_RGB2BGR))
+
+            frame_idx += 1
+    finally:
+        cap.release()
+        writer.release()
+        try:
+            if os.path.exists(frame_tmp):
+                os.remove(frame_tmp)
+        except Exception:
+            pass
+
+    # Encode preview base64 if available
+    preview_b64 = None
+    try:
+        if preview_path and os.path.exists(preview_path):
+            with open(preview_path, 'rb') as f:
+                preview_b64 = base64.b64encode(f.read()).decode('utf-8')
+    except Exception:
+        pass
+
+    return jsonify({
+        "flow": "enhance->detect(video)",
+        "video_out": f"/outputs/{out_name}",
+        "annotated_preview": (f"data:image/png;base64,{preview_b64}" if preview_b64 else None),
+        "runs_dir": os.path.join(run_dir, exp_name),
+        "weights": weights_local,
+        "frames": frame_idx,
+    })
 
     # Accumulators for metrics
     psnr_vals, ssim_vals, uqi_vals = [], [], []
@@ -414,6 +744,28 @@ def download_file(filename):
     outputs_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs")
     return send_from_directory(outputs_dir, filename, as_attachment=False)
 
+@app.route("/detect_download", methods=["GET"])
+def detect_download():
+    """Serve YOLOv5 annotated images saved under backend/threat/yolov5/runs/detect.
+    Uses a query param 'path' with an absolute path; validates that it resides under backend directory.
+    """
+    abs_path = request.args.get('path')
+    if not abs_path:
+        return jsonify({"error": "Missing path"}), 400
+    backend_dir = os.path.dirname(os.path.abspath(__file__))
+    try:
+        abs_path = os.path.abspath(abs_path)
+        # Ensure the file is under backend directory to prevent path traversal
+        if not abs_path.startswith(backend_dir):
+            return jsonify({"error": "Invalid path"}), 400
+        if not os.path.exists(abs_path):
+            return jsonify({"error": "File not found"}), 404
+        # Serve the file directly
+        from flask import send_file
+        return send_file(abs_path, as_attachment=False)
+    except Exception as e:
+        return jsonify({"error": f"Failed to serve file: {e}"}), 500
+
 @app.route("/process_video", methods=["POST"])
 def process_video():
     """Process video files frame by frame"""
@@ -463,6 +815,11 @@ def get_supported_formats():
         "video_formats": [".mp4", ".avi", ".mov", ".mkv", ".wmv", ".flv", ".webm"],
         "sonar_formats": [".xtf", ".sdf", ".s7k", ".raw", ".kcd"]
     })
+
+# Serve outputs directory as static
+@app.route("/outputs/<path:filename>")
+def serve_output(filename):
+    return send_from_directory("outputs", filename)
 
 # ========= 5. RUN SERVER ==========
 if __name__ == "__main__":

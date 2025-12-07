@@ -2,6 +2,33 @@ import axios from 'axios';
 
 const API_BASE = process.env.REACT_APP_API_URL || 'http://127.0.0.1:5000';
 
+export async function enhanceDetectImage(formData) {
+  const res = await fetch('http://127.0.0.1:5000/enhance_detect', {
+    method: 'POST',
+    body: formData,
+  });
+  if (!res.ok) throw new Error('enhance_detect failed');
+  return res.json();
+}
+
+export async function enhanceDetectVideo(formData) {
+  const res = await fetch('http://127.0.0.1:5000/enhance_detect_video', {
+    method: 'POST',
+    body: formData,
+  });
+  if (!res.ok) throw new Error('enhance_detect_video failed');
+  return res.json();
+}
+
+export async function enhanceImageOnly(formData) {
+  const res = await fetch('http://127.0.0.1:5000/enhance', {
+    method: 'POST',
+    body: formData,
+  });
+  if (!res.ok) throw new Error('enhance failed');
+  return res.json();
+}
+
 export async function enhanceImage(file) {
   const formData = new FormData();
   formData.append('image', file);

@@ -11,7 +11,7 @@ const ImageEnhancementPage = () => {
   const [isVideo, setIsVideo] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [processingSteps, setProcessingSteps] = useState([
-    { id: '1', name: 'Uploaded Image', status: 'pending' },
+    { id: '1', name: 'Uploaded File', status: 'pending' },
     { id: '2', name: 'Processing', status: 'pending' },
     { id: '3', name: 'Enhancement', status: 'pending' },
     { id: '4', name: 'Completed', status: 'pending' }
@@ -65,6 +65,7 @@ const ImageEnhancementPage = () => {
     }
 
     // Call backend
+    // Enhancement-only page: images -> /enhance, videos -> /enhance_video
     let enhancedData = null;
     try {
       if (isVideo) {
@@ -87,7 +88,7 @@ const ImageEnhancementPage = () => {
       setResult({
         isVideo: true,
         originalVideo: selectedImage,
-        enhancedVideo: enhancedData?.video_url ? `${base}${enhancedData.video_url}` : selectedImage,
+        enhancedVideo: enhancedData?.video_file ? `${base}${enhancedData.video_file}` : selectedImage,
         metrics: {
           ssim: enhancedData?.metrics?.ssim ?? 0.0,
           uqim: enhancedData?.metrics?.uqi ?? 0.0,
@@ -99,7 +100,7 @@ const ImageEnhancementPage = () => {
       setResult({
         isVideo: false,
         originalImage: selectedImage,
-        enhancedImage: (enhancedData && enhancedData.image) || selectedImage,
+        enhancedImage: enhancedData?.image || selectedImage,
         metrics: {
           ssim: enhancedData?.metrics?.ssim ?? 0.0,
           uqim: enhancedData?.metrics?.uqi ?? 0.0,
@@ -153,7 +154,7 @@ const ImageEnhancementPage = () => {
               ? 'text-cyan-100 text-glow' 
               : 'text-slate-900'
           }`}>
-            Image Enhancement
+            Media Enhancement
           </h1>
           <p className={`${
             theme === 'dark' ? 'text-cyan-200/70' : 'text-slate-600'
@@ -172,7 +173,7 @@ const ImageEnhancementPage = () => {
             <div className="underwater-card p-6 opacity-90">
               <h2 className={`text-xl font-semibold mb-4 ${
                 theme === 'dark' ? 'text-cyan-100' : 'text-slate-800'
-              }`}>Image Upload</h2>
+              }`}>File Upload</h2>
               
               <div className="flex-1 flex flex-col justify-center h-full">
                 <div className={`border-2 border-dashed rounded-lg p-8 text-center transition-colors cursor-pointer flex flex-col items-center justify-center min-h-[300px] ${
@@ -207,7 +208,7 @@ const ImageEnhancementPage = () => {
                     <p className={`text-xs ${
                       theme === 'dark' ? 'text-green-400' : 'text-green-600'
                     }`}>
-                      ✓ Image uploaded successfully
+                      ✓ File uploaded successfully
                     </p>
                   )}
                   <input
@@ -225,7 +226,7 @@ const ImageEnhancementPage = () => {
                       disabled={isProcessing}
                       className="btn-primary w-full text-sm py-2"
                     >
-                      Enhance Image
+                      Enhance Media
                     </button>
                   </div>
                 )}
@@ -341,6 +342,15 @@ const ImageEnhancementPage = () => {
                       )}
                     </div>
                   </div>
+
+                  {!result.isVideo && result.annotatedImage && (
+                    <div className="flex-1 flex flex-col items-center">
+                      <p className={`text-sm mb-3 text-center ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'}`}>Threat Detection</p>
+                      <div className="w-full rounded-lg overflow-hidden border border-cyan-500/20 h-80 flex items-center justify-center">
+                        <img src={result.annotatedImage} alt="Detection" className="w-full h-full object-cover" />
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Metrics row - three equal columns, centered */}

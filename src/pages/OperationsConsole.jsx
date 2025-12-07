@@ -8,10 +8,11 @@ import { useTheme } from '../contexts/ThemeContext';
 const OperationsConsole = () => {
   const { theme } = useTheme();
   const [uploadedImage, setUploadedImage] = useState(null);
+  const [selectedFile, setSelectedFile] = useState(null);
   const [isVideo, setIsVideo] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [processingSteps, setProcessingSteps] = useState([
-    { id: '1', name: 'Uploaded Image', status: 'pending' },
+    { id: '1', name: 'Uploaded File', status: 'pending' },
     { id: '2', name: 'Processing', status: 'pending' },
     { id: '3', name: 'Enhancement', status: 'pending' },
     { id: '4', name: 'Threat Detection', status: 'pending' },
@@ -19,7 +20,7 @@ const OperationsConsole = () => {
   ]);
   const [result, setResult] = useState(null);
 
-  // Mock processing function
+  // Full pipeline: process -> enhance -> detect (on enhanced)
   const processImage = async () => {
     setIsProcessing(true);
     setResult(null);
@@ -44,25 +45,67 @@ const OperationsConsole = () => {
         )
       );
 
-      await new Promise(resolve => setTimeout(resolve, 1500));
+      await new Promise(resolve => setTimeout(resolve, 600));
     }
 
-    // Final completion
-    setProcessingSteps(prevSteps =>
-      prevSteps.map(step => ({ ...step, status: 'completed' }))
-    );
-
-    // Set mock result (lower quality metrics to indicate poorer quality)
-    setResult({
-      isVideo,
-      originalImage: uploadedImage,
-      enhancedImage: uploadedImage,
-      metrics: {
-        ssim: 0.45,
-        uqim: 1.12,
-        psnr: 14.32
+    // Call backend
+    try {
+      if (!selectedFile) throw new Error('No file selected');
+      const base = process.env.REACT_APP_API_URL || 'http://127.0.0.1:5000';
+      if (isVideo) {
+        const { enhanceDetectVideo } = await import('../services/enhancementApi');
+        const fd = new FormData();
+        fd.append('video', selectedFile);
+        const json = await enhanceDetectVideo(fd);
+        const preview = json.annotated_preview || json.preview || json.annotated_image;
+        const videoOut = json.video_out || json.video_url || json.output;
+        // Normalize metrics: backend uses keys { psnr, ssim, uqi }, UI expects { psnr, ssim, uqim }
+        const rawMetrics = json.metrics || json.metric || json.scores || {};
+        const m = {
+          psnr: Number(rawMetrics.psnr ?? 0),
+          ssim: Number(rawMetrics.ssim ?? 0),
+          uqim: Number((rawMetrics.uqim ?? rawMetrics.uqi ?? 0)),
+        };
+        setResult({
+          isVideo: true,
+          originalImage: uploadedImage,
+          enhancedImage: videoOut ? (String(videoOut).startsWith('http') ? videoOut : `${base}${videoOut}`) : uploadedImage,
+          annotatedPreview: preview ? (String(preview).startsWith('data:') || String(preview).startsWith('http') ? preview : `${base}${preview}`) : null,
+          metrics: m,
+        });
+      } else {
+        const { enhanceDetectImage } = await import('../services/enhancementApi');
+        const fd = new FormData();
+        fd.append('image', selectedFile);
+        const json = await enhanceDetectImage(fd);
+        // Debug: log backend response keys for verification
+        console.log('enhance_detect response:', Object.keys(json), json);
+        const enhanced = json.enhanced_image || json.image || json.enhanced_path || json.enhanced;
+        // Prefer base64 `annotated_image`; fall back to path fields if necessary
+        let annotated = json.annotated_image || json.detection || json.annotated_path || json.annotated || json.annotated_url;
+        // If an absolute Windows path is returned, do not attempt to render it directly
+        if (annotated && typeof annotated === 'string' && annotated.match(/^([A-Za-z]:\\|\\\\)/)) {
+          // Keep annotated null so UI falls back to enhanced; backend should send base64
+          console.warn('Annotated image is a filesystem path; expecting base64 data URL.');
+          annotated = null;
+        }
+        const rawMetrics = json.metrics || json.metric || json.scores || {};
+        const m = {
+          psnr: Number(rawMetrics.psnr ?? 0),
+          ssim: Number(rawMetrics.ssim ?? 0),
+          uqim: Number((rawMetrics.uqim ?? rawMetrics.uqi ?? 0)),
+        };
+        setResult({
+          isVideo: false,
+          originalImage: uploadedImage,
+          enhancedImage: enhanced ? (String(enhanced).startsWith('data:') || String(enhanced).startsWith('http') ? enhanced : `${base}${enhanced}`) : uploadedImage,
+          annotatedImage: annotated ? (String(annotated).startsWith('data:') || String(annotated).startsWith('http') ? annotated : `${base}${annotated}`) : null,
+          metrics: m,
+        });
       }
-    });
+    } catch (e) {
+      console.error('Pipeline failed', e);
+    }
 
     setIsProcessing(false);
 
@@ -85,6 +128,7 @@ const OperationsConsole = () => {
         const url = URL.createObjectURL(file);
         setUploadedImage(url);
         setIsVideo(true);
+        setSelectedFile(file);
         setResult(null);
       } else {
         const reader = new FileReader();
@@ -94,6 +138,7 @@ const OperationsConsole = () => {
         };
         reader.readAsDataURL(file);
         setIsVideo(false);
+        setSelectedFile(file);
       }
     }
   }, []);
@@ -102,12 +147,7 @@ const OperationsConsole = () => {
     onDrop,
     accept: { 
       'image/*': [],
-      'video/*': [],
-      '.xtf': [],
-      '.sdf': [],
-      '.s7k': [],
-      '.raw': [],
-      '.kcd': []
+      'video/*': []
     },
     multiple: false
   });
@@ -147,7 +187,7 @@ const OperationsConsole = () => {
           <p className={`${
             theme === 'dark' ? 'text-cyan-200/70' : 'text-slate-600'
           }`}>
-            Complete underwater image analysis workflow
+            Complete underwater media analysis workflow
           </p>
         </motion.div>
 
@@ -161,7 +201,7 @@ const OperationsConsole = () => {
           >
             <h2 className={`text-xl font-semibold mb-4 ${
               theme === 'dark' ? 'text-cyan-100' : 'text-slate-800'
-            }`}>Image Upload</h2>
+            }`}>File Upload</h2>
 
             <div className="flex-1 flex flex-col justify-center">
               <div {...getRootProps()} className={`border-2 border-dashed rounded-lg p-6 text-center transition-colors cursor-pointer flex flex-col items-center justify-center ${
@@ -201,9 +241,10 @@ const OperationsConsole = () => {
                   <p className={`text-xs ${
                     theme === 'dark' ? 'text-green-400' : 'text-green-600'
                   }`}>
-                    ✓ Image uploaded successfully
+                    ✓ File uploaded successfully
                   </p>
-                )}
+                )
+                }
               </div>
               
               {uploadedImage && (
@@ -294,11 +335,11 @@ const OperationsConsole = () => {
               <div className="flex justify-between items-center mb-6">
                 <h2 className={`text-xl font-semibold ${theme === 'dark' ? 'text-cyan-100' : 'text-slate-800'}`}>Analysis Results</h2>
                 <a
-                  href={result.isVideo ? result.enhancedImage : result.enhancedImage}
-                  download={result.isVideo ? 'enhanced-video.mp4' : 'enhanced-image.jpg'}
+                  href={(!result.isVideo && result.annotatedImage) ? result.annotatedImage : result.enhancedImage}
+                  download={result.isVideo ? 'enhanced-video.mp4' : ((!result.isVideo && result.annotatedImage) ? 'detected-image.jpg' : 'enhanced-image.jpg')}
                   className="flex items-center space-x-2 text-sm text-gray-600 hover:text-gray-800"
                 >
-                  <span>{result.isVideo ? 'Download Enhanced Video' : 'Download Enhanced Image'}</span>
+                  <span>{result.isVideo ? 'Download Enhanced Video' : ((!result.isVideo && result.annotatedImage) ? 'Download Detected Image' : 'Download Enhanced Image')}</span>
                   <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
                     <path strokeLinecap="round" strokeLinejoin="round" d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                     <polyline strokeLinecap="round" strokeLinejoin="round" points="7,10 12,15 17,10" />
@@ -307,21 +348,22 @@ const OperationsConsole = () => {
                 </a>
               </div>
 
-              {/* Images Comparison - Full Width */}
+              {/* Media Comparison - conditional columns to avoid empty space */}
               <div className="mb-8">
-                <div className="grid grid-cols-2 gap-6">
+                {/* Show only two panels: Original and Enhanced+Detected. Use detection when available. */}
+                <div className={`grid grid-cols-2 gap-6`}>
                   <div className="text-center">
                     <p className={`text-sm mb-2 ${
                       theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'
                     }`}>Original</p>
                     <div className="w-full h-64 rounded-lg overflow-hidden border border-cyan-500/20">
                       {result.isVideo ? (
-                        <video src={result.originalImage} autoPlay muted loop playsInline className="w-full h-full object-cover" />
+                        <video src={result.originalImage} autoPlay muted loop playsInline className="w-full h-full object-contain bg-black" />
                       ) : (
                         <img
                           src={result.originalImage}
                           alt="Original"
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-contain bg-black"
                         />
                       )}
                     </div>
@@ -329,16 +371,28 @@ const OperationsConsole = () => {
                   <div className="text-center">
                     <p className={`text-sm mb-2 ${
                       theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'
-                    }`}>Enhanced</p>
-                    <div className="w-full h-64 rounded-lg overflow-hidden border border-cyan-500/20">
+                    }`}>Enhanced + Detected Output</p>
+                    <div className="w-full h-64 rounded-lg overflow-hidden border border-cyan-500/20 flex items-center justify-center">
                       {result.isVideo ? (
-                        <video src={result.enhancedImage} autoPlay muted loop playsInline className="w-full h-full object-cover" />
+                        // For video, show enhanced video; if a preview exists, show that instead
+                        result.annotatedPreview ? (
+                          <img src={result.annotatedPreview} alt="Detection Preview" className="w-full h-full object-contain bg-black" />
+                        ) : (
+                          <video src={result.enhancedImage} autoPlay muted loop playsInline className="w-full h-full object-contain bg-black" />
+                        )
                       ) : (
-                        <img
-                          src={result.enhancedImage}
-                          alt="Enhanced"
-                          className="w-full h-full object-cover"
-                        />
+                        result.annotatedImage ? (
+                          <img
+                            src={result.annotatedImage}
+                            alt="Detected"
+                            className="w-full h-full object-contain bg-black"
+                          />
+                        ) : (
+                          <div className={`text-xs ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-500'}`}>
+                            No detections; showing enhanced output.
+                            <img src={result.enhancedImage} alt="Enhanced" className="w-full h-full object-contain bg-black" />
+                          </div>
+                        )
                       )}
                     </div>
                   </div>
@@ -369,6 +423,15 @@ const OperationsConsole = () => {
                   </div>
                 ))}
               </div>
+
+              {/* Video Player for Annotated Video - only if result is video and enhancedImage is available */}
+              {result.isVideo && result.enhancedImage && (
+                <video
+                  controls
+                  className="w-full h-auto rounded-lg border border-slate-200 shadow-md"
+                  src={result.enhancedImage}
+                />
+              )}
             </motion.div>
           )}
         </AnimatePresence>
