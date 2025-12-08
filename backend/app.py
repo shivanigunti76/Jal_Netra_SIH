@@ -1,4 +1,4 @@
-from flask import Flask, request, jsonify, send_from_directory
+from flask import Flask, request, jsonify, send_from_directory, Response
 from flask_cors import CORS
 import torch
 from torchvision import transforms
@@ -15,6 +15,8 @@ import imageio
 import struct
 import sys
 from datetime import datetime
+import json as _json2
+from queue import Queue
 from pymongo import MongoClient, errors
 import subprocess
 import hashlib
@@ -47,6 +49,19 @@ rover_logs_collection = None
 # New history collections only
 history_detection_collection = None
 history_enhancement_collection = None
+_trip_event_subscribers = []  # for SSE
+
+def _broadcast_trip_event(event: dict):
+    try:
+        # Copy to avoid mutation issues
+        payload = dict(event)
+        for q in list(_trip_event_subscribers):
+            try:
+                q.put(payload)
+            except Exception:
+                pass
+    except Exception:
+        pass
 
 try:
     print("[auth] Connecting to MongoDB...")
@@ -290,8 +305,22 @@ def add_history():
         if not username or not log_type or not log_data:
             return jsonify({"message": "Invalid request data"}), 400
 
-        collection = enhancement_logs_collection if log_type == 'enhancement' else detection_logs_collection
-        collection.insert_one({"username": username, "data": log_data, "timestamp": datetime.utcnow()})
+        # Route to the correct new collections
+        if log_type == 'enhancement':
+            collection = history_enhancement_collection
+        elif log_type == 'detection':
+            collection = history_detection_collection
+        else:
+            return jsonify({"message": "Unsupported log type"}), 400
+
+        if collection is None:
+            return jsonify({"message": "History service unavailable"}), 503
+
+        collection.insert_one({
+            "username": username,
+            "data": log_data,
+            "timestamp": datetime.utcnow()
+        })
 
         return jsonify({"message": "Log added successfully"}), 201
     except Exception as e:
@@ -456,13 +485,17 @@ def get_rover_trips_api():
         trips_cursor = rover_logs_collection.find()
         trips = []
         for trip in trips_cursor:
-            trips.append({
-                "tripNumber": trip.get("tripNumber"),
-                "threatDetected": trip.get("threatDetected", False),
-                "threatImage": trip.get("threatImage"),
-                "startTime": trip.get("startTime"),
-                "videoDuration": trip.get("videoDuration"),
-            })
+            doc = {k: v for k, v in trip.items() if k != "_id"}
+            # Ensure baseline fields exist
+            doc.setdefault("tripNumber", None)
+            doc.setdefault("threatDetected", False)
+            # Derive threatsDetected if not present
+            if "threatsDetected" not in doc:
+                if isinstance(doc.get("threatDetails"), list):
+                    doc["threatsDetected"] = len(doc["threatDetails"]) or (1 if doc.get("threatDetected") else 0)
+                else:
+                    doc["threatsDetected"] = 1 if doc.get("threatDetected") else 0
+            trips.append(doc)
         return jsonify(trips)
     except Exception as exc:
         return jsonify({"message": f"Failed to fetch rover trips: {exc}"}), 500
@@ -472,21 +505,69 @@ def log_rover_trip_api():
     if not _mongo_ready():
         return jsonify({"message": "Rover trips service unavailable"}), 503
     try:
-        data = request.get_json()
+        # Be tolerant of client JSON formatting/headers
+        data = request.get_json(silent=True) or {}
+        # Validate minimal schema
+        trip_num = data.get("tripNumber")
+        threat_details_in = data.get("threatDetails")
+        start_time = data.get("startTime")
+        video_duration = data.get("videoDuration")
+        if not trip_num:
+            return jsonify({"message": "tripNumber is required"}), 400
+        if threat_details_in is None or not isinstance(threat_details_in, list):
+            return jsonify({"message": "threatDetails (array) is required"}), 400
+        if start_time is None:
+            return jsonify({"message": "startTime is required (ISO string)"}), 400
+        if video_duration is None:
+            return jsonify({"message": "videoDuration is required (string)"}), 400
+        # Minimal fields support + compatibility extras
+        threat_details = threat_details_in
+        threat_detected = data.get("threatDetected")
+        if threat_detected is None:
+            threat_detected = True if threat_details else False
         trip = {
-            "tripNumber": data.get("tripNumber"),
-            "threatDetected": data.get("threatDetected", False),
+            "tripNumber": trip_num,
+            "tripName": data.get("tripName"),
+            "threatDetected": threat_detected,
+            "threatDetails": threat_details,
             "threatImage": data.get("threatImage"),
-            "startTime": data.get("startTime"),
-            "videoDuration": data.get("videoDuration"),
+            "startTime": start_time,
+            "videoDuration": video_duration,
             "timestamp": datetime.utcnow()
         }
         rover_logs_collection.insert_one(trip)
+        try:
+            # Broadcast SSE event for live notifications
+            _broadcast_trip_event({
+                "tripNumber": trip.get("tripNumber"),
+                "tripName": trip.get("tripName"),
+                "threatDetails": trip.get("threatDetails", []),
+                "startTime": trip.get("startTime"),
+                "videoDuration": trip.get("videoDuration"),
+                "timestamp": trip.get("timestamp").isoformat() if isinstance(trip.get("timestamp"), datetime) else trip.get("timestamp"),
+            })
+        except Exception:
+            pass
         return jsonify({"message": "Trip logged"}), 201
     except errors.DuplicateKeyError:
         return jsonify({"message": "Trip with this tripNumber already exists"}), 409
     except Exception as exc:
         return jsonify({"message": f"Failed to log rover trip: {exc}"}), 500
+
+# Get details for a single rover trip by tripNumber
+@app.route("/api/rover-trips/<tripNumber>", methods=["GET"])
+def get_rover_trip_details(tripNumber):
+    if not _mongo_ready():
+        return jsonify({"message": "Rover trips service unavailable"}), 503
+    try:
+        doc = rover_logs_collection.find_one({"tripNumber": tripNumber})
+        if not doc:
+            return jsonify({"message": "Trip not found"}), 404
+        # Convert _id
+        doc.pop("_id", None)
+        return jsonify(doc)
+    except Exception as exc:
+        return jsonify({"message": f"Failed to fetch trip: {exc}"}), 500
 
 @app.route("/api/trips", methods=["GET"])
 def get_trips():
@@ -505,24 +586,38 @@ def get_trips():
         return jsonify(trips)
     except Exception as exc:
         return jsonify({"message": f"Failed to fetch trips: {exc}"}), 500
-@app.route("/api/rover-trips", methods=["GET"])
-def get_rover_trips():
-    trips = list(rover_trips_collection.find({}, {"_id": 0}))
-    return jsonify(trips)
 
-@app.route("/api/rover-trips", methods=["POST"])
-def log_rover_trip():
-    data = request.get_json()
-    trip = {
-        "tripNumber": data.get("tripNumber"),
-        "threatDetected": data.get("threatDetected", False),
-        "threatImage": data.get("threatImage"),
-        "startTime": data.get("startTime"),
-        "videoDuration": data.get("videoDuration"),
-        "timestamp": datetime.utcnow()
+# Server-Sent Events stream for new rover trips (use a non-conflicting path)
+@app.route("/api/rover-trips/events", methods=["GET"])
+def rover_trips_stream():
+    if not _mongo_ready():
+        return jsonify({"message": "Rover trips service unavailable"}), 503
+    def gen():
+        q = Queue()
+        _trip_event_subscribers.append(q)
+        try:
+            # Send a comment to keep connection alive initially
+            yield ": connected\n\n"
+            while True:
+                event = q.get()
+                try:
+                    data = _json2.dumps(event, ensure_ascii=False)
+                except Exception:
+                    continue
+                yield f"data: {data}\n\n"
+        except GeneratorExit:
+            pass
+        finally:
+            try:
+                _trip_event_subscribers.remove(q)
+            except ValueError:
+                pass
+    headers = {
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",
     }
-    rover_trips_collection.insert_one(trip)
-    return jsonify({"message": "Trip logged"}), 201
+    return Response(gen(), mimetype="text/event-stream", headers=headers)
 
 # ========= 1. LOAD MODEL ONCE ==========
 channels = 3
@@ -1112,6 +1207,7 @@ def enhance_video():
     out_name = f"enhanced_{ts}.mp4"
     out_path = os.path.join(outputs_dir, out_name)
     # imageio will download a local ffmpeg binary if needed via imageio-ffmpeg
+    print(f"[enhance_video] Received upload '{filename}', writing to {out_path}")
     writer = imageio.get_writer(
         out_path,
         fps=max(fps, 1.0),
@@ -1119,6 +1215,133 @@ def enhance_video():
         format="FFMPEG",
         ffmpeg_params=["-pix_fmt", "yuv420p", "-movflags", "+faststart"],
     )
+
+    psnr_vals, ssim_vals, uqi_vals = [], [], []
+
+    # Local helpers
+    import torch as _torch
+    def _denorm(t):
+        t = (t * 0.5) + 0.5
+        return t.clamp(0, 1)
+    def _psnr(a, b, max_val=1.0):
+        mse = _torch.mean((a - b) ** 2)
+        if mse.item() == 0:
+            return 100.0
+        return (20 * _torch.log10(_torch.tensor(max_val)) - 10 * _torch.log10(mse)).item()
+    def _ssim(a, b):
+        C1 = 0.01 ** 2
+        C2 = 0.03 ** 2
+        vals = []
+        for c in range(a.shape[0]):
+            ax = a[c]
+            bx = b[c]
+            mu_x = _torch.mean(ax)
+            mu_y = _torch.mean(bx)
+            sigma_x = _torch.var(ax)
+            sigma_y = _torch.var(bx)
+            sigma_xy = _torch.mean((ax - mu_x) * (bx - mu_y))
+            num = (2 * mu_x * mu_y + C1) * (2 * sigma_xy + C2)
+            den = (mu_x ** 2 + mu_y ** 2 + C1) * (sigma_x + sigma_y + C2)
+            ssim_c = (num / (den + 1e-12)).clamp(0, 1)
+            vals.append(ssim_c)
+        return _torch.stack(vals).mean().item()
+    def _uqi(a, b):
+        vals = []
+        for c in range(a.shape[0]):
+            ax = a[c].flatten()
+            bx = b[c].flatten()
+            mu_x = _torch.mean(ax)
+            mu_y = _torch.mean(bx)
+            sigma_x = _torch.var(ax)
+            sigma_y = _torch.var(bx)
+            cov_xy = _torch.mean((ax - mu_x) * (bx - mu_y))
+            num = 4 * mu_x * mu_y * cov_xy
+            den = (mu_x ** 2 + mu_y ** 2) * (sigma_x + sigma_y)
+            uqi_c = (num / (den + 1e-12)).clamp(-1, 1)
+            vals.append(uqi_c)
+        return _torch.stack(vals).mean().item()
+
+    # Pad frames to multiples of 16 to avoid FFmpeg macroblock resizing
+    def _pad_mb16(arr):
+        h, w = arr.shape[:2]
+        new_w = ((w + 15) // 16) * 16
+        new_h = ((h + 15) // 16) * 16
+        if new_w != w or new_h != h:
+            arr = cv2.copyMakeBorder(
+                arr,
+                top=0,
+                bottom=new_h - h,
+                left=0,
+                right=new_w - w,
+                borderType=cv2.BORDER_CONSTANT,
+                value=[0, 0, 0],
+            )
+        return arr
+
+    # Process frames: enhance each, write to output
+    frames = 0
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            frames += 1
+            # Convert to RGB
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            pil_in = Image.fromarray(rgb)
+            in_tensor = transform(pil_in).unsqueeze(0)
+            with torch.no_grad():
+                out_tensor = model(in_tensor)
+            in_t = _denorm(in_tensor.squeeze(0))
+            out_t = _denorm(out_tensor.squeeze(0))
+
+            # Metrics
+            try:
+                psnr_vals.append(_psnr(out_t, in_t))
+                ssim_vals.append(_ssim(out_t, in_t))
+                uqi_vals.append(_uqi(out_t, in_t))
+            except Exception:
+                pass
+
+            # To numpy image (RGB) and resize to original dimensions
+            out_img = transforms.ToPILImage()(out_t)
+            out_np = np.array(out_img)
+            if (out_np.shape[1], out_np.shape[0]) != (width, height):
+                out_np = cv2.resize(out_np, (width, height), interpolation=cv2.INTER_CUBIC)
+            # Ensure dimensions divisible by 16 for H.264 macroblocks
+            out_np = _pad_mb16(out_np)
+            writer.append_data(out_np)
+    finally:
+        cap.release()
+        try:
+            writer.close()
+        except Exception:
+            pass
+        print(f"[enhance_video] Saved enhanced video: {out_path}")
+        # Clean temp upload
+        try:
+            os.remove(src_path)
+        except Exception:
+            pass
+
+    def _avg(xs):
+        return round(float(sum(xs) / max(len(xs), 1)), 3)
+
+    # Log enhancement activity
+    log_enhancement(
+        username=username,
+        image_name=filename,
+        operation_type="video_enhancement",
+        metrics={"psnr": _avg(psnr_vals), "ssim": _avg(ssim_vals), "uqi": _avg(uqi_vals)}
+    )
+
+    # Respond with output file info
+    return jsonify({
+        "video_file": f"/outputs/{out_name}",
+        "video_url": f"/download/{out_name}",
+        "frames": frames,
+        "metrics": {"psnr": _avg(psnr_vals), "ssim": _avg(ssim_vals), "uqi": _avg(uqi_vals)}
+    })
 
 @app.route("/enhance_detect_video", methods=["POST"])
 def enhance_detect_video():

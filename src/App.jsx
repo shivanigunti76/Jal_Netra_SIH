@@ -13,6 +13,7 @@ import DockerPage from './pages/DockerPage';
 import ImageEnhancementPage from './pages/ImageEnhancementPage';
 import UpdateProfilePage from './pages/UpdateProfilePage';
 import HistoryPage from './pages/HistoryPage';
+import LiveTripNotifier from './components/LiveTripNotifier';
 
 // React Query client
 const queryClient = new QueryClient({
@@ -31,6 +32,7 @@ function App() {
       <QueryClientProvider client={queryClient}>
         <Router>
           <div className="App">
+            <LiveTripNotifier />
             <Routes>
               <Route path="/" element={<LandingPage />} />
               <Route path="/dashboard" element={<Dashboard />} />
