@@ -1,0 +1,3 @@
+The pipeline is enhancement → detection → metrics. First, inputs are preprocessed (auto white balance, red compensation) and enhanced with RauneNet to recover contrast and color. Enhanced frames are saved and become the source for detection.
+
+Next, YOLOv5 runs on the enhanced images, with adaptive thresholds based on a haze score. Outputs include annotated frames and labels. Finally, the system computes PSNR, SSIM, and UIQM between enhanced and input images to quantify quality gains and to support operators in reviewing performance.

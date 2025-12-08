@@ -8,3 +8,4 @@ numpy>=1.26.4,<2
 werkzeug==3.0.3
 imageio>=2.31
 imageio-ffmpeg>=0.4.8
+chromadb>=0.5.4

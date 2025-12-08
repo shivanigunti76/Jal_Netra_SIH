@@ -1,41 +1,94 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { User, Mail, Lock, Phone, MapPin, Calendar, Camera, ArrowLeft, Save } from 'lucide-react';
 import Navigation from '../components/Navigation';
 import { useTheme } from '../contexts/ThemeContext';
 import { useNavigate } from 'react-router-dom';
 
+const API_BASE_URL = process.env.REACT_APP_API_BASE_URL || 'http://localhost:5000';
+
 const UpdateProfilePage = () => {
   const { theme } = useTheme();
   const navigate = useNavigate();
   const [isLoading, setIsLoading] = useState(false);
+  const [userData, setUserData] = useState(null);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
   const [profileData, setProfileData] = useState({
-    firstName: 'Rajesh',
-    lastName: 'Sharma',
-    email: 'rajesh.sharma@navy.in',
-    phone: '+91 98765 43210',
-    rank: 'Lieutenant Commander',
-    department: 'Naval Intelligence',
-    location: 'INS Visakhapatnam',
-    joinDate: '2018-03-15',
-    specialization: 'Underwater Surveillance Systems'
+    email: ''
   });
+
+  useEffect(() => {
+    // Get user from localStorage
+    const storedUser = localStorage.getItem('user');
+    if (!storedUser) {
+      navigate('/');
+      return;
+    }
+    
+    const user = JSON.parse(storedUser);
+    setUserData(user);
+    setProfileData({
+      email: user.email || ''
+    });
+  }, [navigate]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setIsLoading(true);
+    setError('');
+    setSuccess('');
     
-    // Simulate API call
-    await new Promise(resolve => setTimeout(resolve, 2000));
-    
-    setIsLoading(false);
-    alert('Profile updated successfully!');
-    navigate('/dashboard');
+    try {
+      const response = await fetch(`${API_BASE_URL}/profile/${userData.username}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: profileData.email.trim()
+        }),
+      });
+      
+      const payload = await response.json().catch(() => ({}));
+      
+      if (!response.ok) {
+        setError(payload?.message || 'Failed to update profile');
+        setIsLoading(false);
+        return;
+      }
+      
+      // Update localStorage with new email
+      const updatedUser = { ...userData, email: profileData.email.trim() };
+      localStorage.setItem('user', JSON.stringify(updatedUser));
+      setUserData(updatedUser);
+      
+      setSuccess('Profile updated successfully!');
+      setIsLoading(false);
+      
+      setTimeout(() => {
+        navigate('/dashboard');
+      }, 1500);
+    } catch (error) {
+      setError('Unable to reach the server. Please try again later.');
+      setIsLoading(false);
+    }
   };
 
   const handleInputChange = (field, value) => {
     setProfileData(prev => ({ ...prev, [field]: value }));
   };
+
+  if (!userData) {
+    return (
+      <div className={`min-h-screen flex items-center justify-center ${
+        theme === 'dark' ? 'bg-underwater-gradient' : 'bg-gray-50'
+      }`}>
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-cyan-500 mx-auto mb-4"></div>
+          <p className={theme === 'dark' ? 'text-cyan-300' : 'text-slate-600'}>Loading...</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={`min-h-screen ${
@@ -87,7 +140,7 @@ const UpdateProfilePage = () => {
             <div className="underwater-card p-6 text-center">
               <div className="relative inline-block mb-6">
                 <div className="w-32 h-32 bg-gradient-to-r from-cyan-600 to-ocean-600 rounded-full flex items-center justify-center text-white text-4xl font-bold shadow-glow">
-                  RS
+                  {userData.username.substring(0, 2).toUpperCase()}
                 </div>
                 <motion.button
                   className={`absolute bottom-2 right-2 w-8 h-8 rounded-full flex items-center justify-center ${
@@ -104,17 +157,12 @@ const UpdateProfilePage = () => {
               <h3 className={`text-xl font-semibold ${
                 theme === 'dark' ? 'text-cyan-100' : 'text-slate-800'
               }`}>
-                {profileData.firstName} {profileData.lastName}
+                {userData.username}
               </h3>
               <p className={`${
                 theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'
               }`}>
-                {profileData.rank}
-              </p>
-              <p className={`text-sm ${
-                theme === 'dark' ? 'text-cyan-400/60' : 'text-slate-500'
-              }`}>
-                {profileData.department}
+                {userData.email}
               </p>
             </div>
           </motion.div>
@@ -128,54 +176,32 @@ const UpdateProfilePage = () => {
           >
             <div className="underwater-card p-6">
               <form onSubmit={handleSubmit} className="space-y-6">
-                {/* Personal Information */}
+                {/* User Information */}
                 <div>
                   <h3 className={`text-lg font-semibold mb-4 ${
                     theme === 'dark' ? 'text-cyan-100' : 'text-slate-800'
-                  }`}>Personal Information</h3>
-                  
-                  <div className="grid md:grid-cols-2 gap-4">
-                    <div>
-                      <label className={`block text-sm font-medium mb-2 ${
-                        theme === 'dark' ? 'text-cyan-300/80' : 'text-slate-600'
-                      }`}>
-                        <User size={16} className="inline mr-2" />
-                        First Name
-                      </label>
-                      <input
-                        type="text"
-                        value={profileData.firstName}
-                        onChange={(e) => handleInputChange('firstName', e.target.value)}
-                        className="w-full input-underwater"
-                        required
-                      />
-                    </div>
-                    
-                    <div>
-                      <label className={`block text-sm font-medium mb-2 ${
-                        theme === 'dark' ? 'text-cyan-300/80' : 'text-slate-600'
-                      }`}>
-                        <User size={16} className="inline mr-2" />
-                        Last Name
-                      </label>
-                      <input
-                        type="text"
-                        value={profileData.lastName}
-                        onChange={(e) => handleInputChange('lastName', e.target.value)}
-                        className="w-full input-underwater"
-                        required
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Contact Information */}
-                <div>
-                  <h3 className={`text-lg font-semibold mb-4 ${
-                    theme === 'dark' ? 'text-cyan-100' : 'text-slate-800'
-                  }`}>Contact Information</h3>
+                  }`}>Account Information</h3>
                   
                   <div className="space-y-4">
+                    <div>
+                      <label className={`block text-sm font-medium mb-2 ${
+                        theme === 'dark' ? 'text-cyan-300/80' : 'text-slate-600'
+                      }`}>
+                        <User size={16} className="inline mr-2" />
+                        Username
+                      </label>
+                      <input
+                        type="text"
+                        value={userData.username}
+                        className="w-full input-underwater bg-gray-600/30 cursor-not-allowed"
+                        disabled
+                        readOnly
+                      />
+                      <p className={`text-xs mt-1 ${
+                        theme === 'dark' ? 'text-cyan-400/60' : 'text-slate-500'
+                      }`}>Username cannot be changed</p>
+                    </div>
+                    
                     <div>
                       <label className={`block text-sm font-medium mb-2 ${
                         theme === 'dark' ? 'text-cyan-300/80' : 'text-slate-600'
@@ -191,117 +217,24 @@ const UpdateProfilePage = () => {
                         required
                       />
                     </div>
-                    
-                    <div>
-                      <label className={`block text-sm font-medium mb-2 ${
-                        theme === 'dark' ? 'text-cyan-300/80' : 'text-slate-600'
-                      }`}>
-                        <Phone size={16} className="inline mr-2" />
-                        Phone Number
-                      </label>
-                      <input
-                        type="tel"
-                        value={profileData.phone}
-                        onChange={(e) => handleInputChange('phone', e.target.value)}
-                        className="w-full input-underwater"
-                        required
-                      />
-                    </div>
                   </div>
                 </div>
 
-                {/* Professional Information */}
-                <div>
-                  <h3 className={`text-lg font-semibold mb-4 ${
-                    theme === 'dark' ? 'text-cyan-100' : 'text-slate-800'
-                  }`}>Professional Details</h3>
-                  
-                  <div className="grid md:grid-cols-2 gap-4">
-                    <div>
-                      <label className={`block text-sm font-medium mb-2 ${
-                        theme === 'dark' ? 'text-cyan-300/80' : 'text-slate-600'
-                      }`}>
-                        Rank
-                      </label>
-                      <select
-                        value={profileData.rank}
-                        onChange={(e) => handleInputChange('rank', e.target.value)}
-                        className="w-full input-underwater"
-                      >
-                        <option value="Lieutenant">Lieutenant</option>
-                        <option value="Lieutenant Commander">Lieutenant Commander</option>
-                        <option value="Commander">Commander</option>
-                        <option value="Captain">Captain</option>
-                        <option value="Commodore">Commodore</option>
-                      </select>
-                    </div>
-                    
-                    <div>
-                      <label className={`block text-sm font-medium mb-2 ${
-                        theme === 'dark' ? 'text-cyan-300/80' : 'text-slate-600'
-                      }`}>
-                        Department
-                      </label>
-                      <input
-                        type="text"
-                        value={profileData.department}
-                        onChange={(e) => handleInputChange('department', e.target.value)}
-                        className="w-full input-underwater"
-                        required
-                      />
-                    </div>
+                {/* Messages */}
+                {(error || success) && (
+                  <div className="space-y-2">
+                    {error && (
+                      <div className="p-3 rounded-lg bg-rose-500/20 border border-rose-500/30">
+                        <p className="text-sm text-rose-300">{error}</p>
+                      </div>
+                    )}
+                    {success && (
+                      <div className="p-3 rounded-lg bg-green-500/20 border border-green-500/30">
+                        <p className="text-sm text-green-300">{success}</p>
+                      </div>
+                    )}
                   </div>
-                  
-                  <div className="grid md:grid-cols-2 gap-4 mt-4">
-                    <div>
-                      <label className={`block text-sm font-medium mb-2 ${
-                        theme === 'dark' ? 'text-cyan-300/80' : 'text-slate-600'
-                      }`}>
-                        <MapPin size={16} className="inline mr-2" />
-                        Location
-                      </label>
-                      <input
-                        type="text"
-                        value={profileData.location}
-                        onChange={(e) => handleInputChange('location', e.target.value)}
-                        className="w-full input-underwater"
-                        required
-                      />
-                    </div>
-                    
-                    <div>
-                      <label className={`block text-sm font-medium mb-2 ${
-                        theme === 'dark' ? 'text-cyan-300/80' : 'text-slate-600'
-                      }`}>
-                        <Calendar size={16} className="inline mr-2" />
-                        Join Date
-                      </label>
-                      <input
-                        type="date"
-                        value={profileData.joinDate}
-                        onChange={(e) => handleInputChange('joinDate', e.target.value)}
-                        className="w-full input-underwater"
-                        required
-                      />
-                    </div>
-                  </div>
-                  
-                  <div className="mt-4">
-                    <label className={`block text-sm font-medium mb-2 ${
-                      theme === 'dark' ? 'text-cyan-300/80' : 'text-slate-600'
-                    }`}>
-                      Specialization
-                    </label>
-                    <input
-                      type="text"
-                      value={profileData.specialization}
-                      onChange={(e) => handleInputChange('specialization', e.target.value)}
-                      className="w-full input-underwater"
-                      placeholder="Your area of expertise"
-                      required
-                    />
-                  </div>
-                </div>
+                )}
 
                 {/* Submit Buttons */}
                 <div className="flex justify-end space-x-4 pt-6 border-t border-cyan-500/20">

@@ -1,0 +1,3 @@
+For Indian Ocean waters, dataset creation focuses on diverse turbidity, salinity, and depth conditions to capture typical underwater degradations. Collect images and videos across different times of day and weather, including ports, coastal zones, and offshore settings. Label relevant threats or objects of interest to support detection.
+
+Augmentations simulate underwater variability: color casts (green/blue), contrast reduction, noise, blur, and haze intensity changes. Balancing scenes ensures the enhancement model learns robust restoration while the detector handles faint, low‑contrast targets common in underwater surveillance.

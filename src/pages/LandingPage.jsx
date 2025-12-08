@@ -4,6 +4,8 @@ import { Fish, Waves, Zap, Anchor, Shield, Eye, Cpu, Radio } from 'lucide-react'
 import { useNavigate } from 'react-router-dom';
 import { useTheme } from '../contexts/ThemeContext';
 
+const API_BASE_URL = process.env.REACT_APP_API_BASE_URL || 'http://localhost:5000';
+
 const LandingPage = () => {
   const navigate = useNavigate();
   const { theme } = useTheme();
@@ -15,31 +17,91 @@ const LandingPage = () => {
   const [signupData, setSignupData] = useState({
     username: '', email: '', password: '', confirmPassword: ''
   });
+  const [authError, setAuthError] = useState('');
+  const [authSuccess, setAuthSuccess] = useState('');
+
+  useEffect(() => {
+    setAuthError('');
+    setAuthSuccess('');
+  }, [isLogin]);
 
   const handleLogin = async (e) => {
     e.preventDefault();
+    setAuthError('');
+    setAuthSuccess('');
     setIsLoading(true);
-    
-    // Simulate API call
-    await new Promise(resolve => setTimeout(resolve, 1500));
-    
-    setIsLoading(false);
-    // Navigate immediately to maintain video continuity
-    navigate('/dashboard');
+    let shouldRedirect = false;
+    try {
+      const response = await fetch(`${API_BASE_URL}/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: loginData.username.trim(),
+          password: loginData.password,
+        }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setAuthError(payload?.message || 'Login failed');
+        return;
+      }
+      // Store user session
+      if (payload.user) {
+        localStorage.setItem('user', JSON.stringify(payload.user));
+      }
+      setAuthSuccess('Login successful, redirecting...');
+      shouldRedirect = true;
+    } catch (error) {
+      setAuthError('Unable to reach the server. Please try again later.');
+    } finally {
+      setIsLoading(false);
+      if (shouldRedirect) {
+        navigate('/dashboard');
+      }
+    }
   };
 
   const handleSignup = async (e) => {
     e.preventDefault();
+    setAuthError('');
+    setAuthSuccess('');
     if (signupData.password !== signupData.confirmPassword) {
-      alert('Passwords do not match');
+      setAuthError('Passwords do not match');
       return;
     }
-    
     setIsLoading(true);
-    await new Promise(resolve => setTimeout(resolve, 1500));
-    setIsLoading(false);
-    // Navigate immediately to maintain video continuity
-    navigate('/dashboard');
+    let shouldRedirect = false;
+    try {
+      const response = await fetch(`${API_BASE_URL}/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: signupData.username.trim(),
+          email: signupData.email.trim(),
+          password: signupData.password,
+        }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setAuthError(payload?.message || 'Signup failed');
+        return;
+      }
+      // Store user data after signup
+      const userData = {
+        username: signupData.username.trim(),
+        email: signupData.email.trim()
+      };
+      localStorage.setItem('user', JSON.stringify(userData));
+      setAuthSuccess('Account created, redirecting...');
+      shouldRedirect = true;
+    } catch (error) {
+      setAuthError('Unable to reach the server. Please try again later.');
+    } finally {
+      setIsLoading(false);
+      if (shouldRedirect) {
+        navigate('/dashboard');
+      }
+    }
   };
 
   // Enhanced floating elements
@@ -683,6 +745,16 @@ const LandingPage = () => {
                 </motion.form>
               )}
             </AnimatePresence>
+            {(authError || authSuccess) && (
+              <div className="mt-4 space-y-1 text-center">
+                {authError && (
+                  <p className="text-sm text-rose-300 font-medium">{authError}</p>
+                )}
+                {authSuccess && (
+                  <p className="text-sm text-cyan-200 font-medium">{authSuccess}</p>
+                )}
+              </div>
+            )}
           </motion.div>
         </div>
       </div>

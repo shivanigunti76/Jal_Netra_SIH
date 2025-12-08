@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { Lock, Eye, EyeOff, Shield, Check, ArrowLeft } from 'lucide-react';
 import Navigation from '../components/Navigation';
 import { useTheme } from '../contexts/ThemeContext';
 import { useNavigate } from 'react-router-dom';
+
+const API_BASE_URL = process.env.REACT_APP_API_BASE_URL || 'http://localhost:5000';
 
 const ChangePasswordPage = () => {
   const { theme } = useTheme();
@@ -12,6 +14,9 @@ const ChangePasswordPage = () => {
   const [showCurrentPassword, setShowCurrentPassword] = useState(false);
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [userData, setUserData] = useState(null);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
   
   const [passwordData, setPasswordData] = useState({
     currentPassword: '',
@@ -27,6 +32,18 @@ const ChangePasswordPage = () => {
     special: false
   });
 
+  useEffect(() => {
+    // Get user from localStorage
+    const storedUser = localStorage.getItem('user');
+    if (!storedUser) {
+      navigate('/');
+      return;
+    }
+    
+    const user = JSON.parse(storedUser);
+    setUserData(user);
+  }, [navigate]);
+
   // Password strength checker
   const checkPasswordStrength = (password) => {
     setPasswordStrength({
@@ -40,26 +57,51 @@ const ChangePasswordPage = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    setError('');
+    setSuccess('');
     
     if (passwordData.newPassword !== passwordData.confirmPassword) {
-      alert('New passwords do not match!');
+      setError('New passwords do not match!');
       return;
     }
 
     const strengthValues = Object.values(passwordStrength);
     if (strengthValues.filter(Boolean).length < 4) {
-      alert('Password does not meet minimum requirements!');
+      setError('Password does not meet minimum requirements!');
       return;
     }
 
     setIsLoading(true);
     
-    // Simulate API call
-    await new Promise(resolve => setTimeout(resolve, 2000));
-    
-    setIsLoading(false);
-    alert('Password changed successfully!');
-    navigate('/dashboard');
+    try {
+      const response = await fetch(`${API_BASE_URL}/change-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: userData.username,
+          oldPassword: passwordData.currentPassword,
+          newPassword: passwordData.newPassword
+        }),
+      });
+      
+      const payload = await response.json().catch(() => ({}));
+      
+      if (!response.ok) {
+        setError(payload?.message || 'Failed to change password');
+        setIsLoading(false);
+        return;
+      }
+      
+      setSuccess('Password changed successfully!');
+      setIsLoading(false);
+      
+      setTimeout(() => {
+        navigate('/dashboard');
+      }, 1500);
+    } catch (error) {
+      setError('Unable to reach the server. Please try again later.');
+      setIsLoading(false);
+    }
   };
 
   const handleInputChange = (field, value) => {
@@ -82,6 +124,19 @@ const ChangePasswordPage = () => {
     if (strengthScore < 4) return 'Medium';
     return 'Strong';
   };
+
+  if (!userData) {
+    return (
+      <div className={`min-h-screen flex items-center justify-center ${
+        theme === 'dark' ? 'bg-underwater-gradient' : 'bg-gray-50'
+      }`}>
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-cyan-500 mx-auto mb-4"></div>
+          <p className={theme === 'dark' ? 'text-cyan-300' : 'text-slate-600'}>Loading...</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={`min-h-screen ${
@@ -312,6 +367,22 @@ const ChangePasswordPage = () => {
                 </motion.p>
               )}
             </div>
+
+            {/* Messages */}
+            {(error || success) && (
+              <div className="space-y-2">
+                {error && (
+                  <div className="p-3 rounded-lg bg-rose-500/20 border border-rose-500/30">
+                    <p className="text-sm text-rose-300">{error}</p>
+                  </div>
+                )}
+                {success && (
+                  <div className="p-3 rounded-lg bg-green-500/20 border border-green-500/30">
+                    <p className="text-sm text-green-300">{success}</p>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Submit Buttons */}
             <div className="flex justify-end space-x-4 pt-4">

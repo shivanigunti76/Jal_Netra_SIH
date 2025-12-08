@@ -1,0 +1,3 @@
+Threat detection uses YOLOv5 tuned for underwater scenes. The detector reads enhanced images from the enhancement stage and applies object detection with confidence and IoU thresholds chosen for maritime use. To handle varying clarity, the system adapts thresholds using a simple haze proxy (dark channel + contrast): higher haze lowers confidence to avoid missing faint targets; clear scenes can slightly raise IoU to reduce false positives.
+
+Detections are produced with annotated outputs and optional TXT labels. For videos, YOLOv5 runs per enhanced frame, saving annotated previews and allowing downstream aggregation of detection confidence statistics.
