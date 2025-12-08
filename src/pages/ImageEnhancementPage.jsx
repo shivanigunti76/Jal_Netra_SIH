@@ -340,42 +340,27 @@ const ImageEnhancementPage = () => {
               </div>
 
               <div className="max-w-screen-xl mx-auto">
-                {/* Media row - centered, equal size */}
-                <div className="flex gap-8 mb-8">
-                  <div className="flex-1 flex flex-col items-center">
-                    <p className={`text-sm mb-3 text-center ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'}`}>Original</p>
+                {/* Media comparison - draggable overlay */}
+                {/* New: Before/After slider */}
+                <BeforeAfterSlider
+                  isVideo={result.isVideo}
+                  originalSrc={result.isVideo ? result.originalVideo : result.originalImage}
+                  enhancedSrc={result.isVideo ? result.enhancedVideo : result.enhancedImage}
+                  theme={theme}
+                />
+
+                {/* Keep annotated image (if any, and if not video) below the slider */}
+                {!result.isVideo && result.annotatedImage && (
+                  <div className="mt-8">
+                    <p className={`text-sm mb-3 text-center ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'}`}>Threat Detection</p>
                     <div className="w-full rounded-lg overflow-hidden border border-cyan-500/20 h-80 flex items-center justify-center">
-                      {result.isVideo ? (
-                        <video src={result.originalVideo} autoPlay muted loop playsInline className="w-full h-full object-contain bg-black" />
-                      ) : (
-                        <img src={result.originalImage} alt="Original" className="w-full h-full object-contain bg-black" />
-                      )}
+                      <img src={result.annotatedImage} alt="Detection" className="w-full h-full object-contain bg-black" />
                     </div>
                   </div>
+                )}
 
-                  <div className="flex-1 flex flex-col items-center">
-                    <p className={`text-sm mb-3 text-center ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'}`}>Enhanced</p>
-                    <div className="w-full rounded-lg overflow-hidden border border-cyan-500/20 h-80 flex items-center justify-center">
-                      {result.isVideo ? (
-                        <video src={result.enhancedVideo} autoPlay muted loop playsInline className="w-full h-full object-contain bg-black" />
-                      ) : (
-                         <img src={result.enhancedImage} alt="Enhanced" className="w-full h-full object-contain bg-black" />
-                      )}
-                    </div>
-                  </div>
-
-                  {!result.isVideo && result.annotatedImage && (
-                    <div className="flex-1 flex flex-col items-center">
-                      <p className={`text-sm mb-3 text-center ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'}`}>Threat Detection</p>
-                      <div className="w-full rounded-lg overflow-hidden border border-cyan-500/20 h-80 flex items-center justify-center">
-                        <img src={result.annotatedImage} alt="Detection" className="w-full h-full object-contain bg-black" />
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Metrics row - three equal columns, centered */}
-                <div className="grid grid-cols-3 gap-6 text-center">
+                {/* Metrics row - unchanged */}
+                <div className="grid grid-cols-3 gap-6 text-center mt-8">
                   <div className={`p-6 rounded-lg border ${theme === 'dark' ? 'border-slate-700 bg-slate-800/40' : 'border-slate-200 bg-white/60'} flex flex-col items-center justify-center`}>
                     <span className={`text-sm mb-3 ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'}`}>SSIM</span>
                     <span className="font-mono text-3xl font-bold text-green-400">{result.metrics.ssim.toFixed(2)}</span>
@@ -397,5 +382,144 @@ const ImageEnhancementPage = () => {
     </div>
   );
 };
+
+// New: Simple before-after slider component
+function BeforeAfterSlider({ isVideo, originalSrc, enhancedSrc, theme }) {
+  const [pos, setPos] = useState(50);
+  const [isDragging, setIsDragging] = useState(false);
+  const containerRef = React.useRef(null);
+  const [baseSize, setBaseSize] = useState({ width: null, height: null });
+
+  const onDrag = (e) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX ?? (e.touches?.[0]?.clientX || 0);
+    const pct = Math.min(100, Math.max(0, ((x - rect.left) / rect.width) * 100));
+    setPos(pct);
+  };
+
+  // Compute fitted size of original media within the container (preserve aspect ratio).
+  const computeBaseSize = (naturalW, naturalH) => {
+    if (!containerRef.current || !naturalW || !naturalH) return;
+    const { width: cw, height: ch } = containerRef.current.getBoundingClientRect();
+    const scale = Math.min(cw / naturalW, ch / naturalH);
+    setBaseSize({
+      width: Math.round(naturalW * scale),
+      height: Math.round(naturalH * scale),
+    });
+  };
+
+  const onImageLoad = (e) => {
+    const w = e.target.naturalWidth;
+    const h = e.target.naturalHeight;
+    computeBaseSize(w, h);
+  };
+
+  const onVideoMeta = (e) => {
+    const w = e.target.videoWidth;
+    const h = e.target.videoHeight;
+    computeBaseSize(w, h);
+  };
+
+  const mediaStyle = baseSize.width && baseSize.height
+    ? {
+        width: `${baseSize.width}px`,
+        height: `${baseSize.height}px`,
+      }
+    : { width: '100%', height: '100%' }; // fallback before load
+
+  return (
+    <div className="mb-8">
+      <p className={`text-sm mb-3 text-center ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'}`}>Drag to compare</p>
+      <div
+        ref={containerRef}
+        className="relative w-full max-w-4xl mx-auto rounded-lg overflow-hidden border border-cyan-500/20 bg-black select-none h-80"
+        onMouseMove={(e) => isDragging && onDrag(e)}
+        onMouseDown={(e) => { setIsDragging(true); onDrag(e); }}
+        onMouseUp={() => setIsDragging(false)}
+        onMouseLeave={() => setIsDragging(false)}
+        onTouchStart={(e) => { setIsDragging(true); onDrag(e); }}
+        onTouchMove={(e) => isDragging && onDrag(e)}
+        onTouchEnd={() => setIsDragging(false)}
+      >
+        {/* Base layer: Original */}
+        <div className="absolute inset-0">
+          {isVideo ? (
+            <video
+              src={originalSrc}
+              autoPlay
+              muted
+              loop
+              playsInline
+              onLoadedMetadata={onVideoMeta}
+              className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2"
+              style={mediaStyle}
+            />
+          ) : (
+            <img
+              src={originalSrc}
+              alt="Original"
+              onLoad={onImageLoad}
+              className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2"
+              style={mediaStyle}
+            />
+          )}
+        </div>
+
+        {/* Top layer: Enhanced, clipped by pos; uses the same computed size as original */}
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{ clipPath: `inset(0 ${100 - pos}% 0 0)` }}
+        >
+          {isVideo ? (
+            <video
+              src={enhancedSrc}
+              autoPlay
+              muted
+              loop
+              playsInline
+              className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2"
+              style={mediaStyle}
+            />
+          ) : (
+            <img
+              src={enhancedSrc}
+              alt="Enhanced"
+              className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2"
+              style={mediaStyle}
+            />
+          )}
+        </div>
+
+        {/* Divider handle */}
+        <div
+          className="absolute top-0 bottom-0"
+          style={{ left: `${pos}%`, transform: 'translateX(-50%)' }}
+        >
+          <div className={`h-full w-0.5 ${theme === 'dark' ? 'bg-cyan-400' : 'bg-blue-500'}`}></div>
+          <div
+            className={`absolute top-1/2 -mt-4 -ml-3 w-6 h-6 rounded-full flex items-center justify-center cursor-ew-resize ${
+              theme === 'dark' ? 'bg-cyan-500 text-white' : 'bg-blue-500 text-white'
+            }`}
+            style={{ left: '50%' }}
+            onMouseDown={() => setIsDragging(true)}
+            onTouchStart={() => setIsDragging(true)}
+          >
+            ||
+          </div>
+        </div>
+
+        {/* Accessible input control */}
+        <input
+          type="range"
+          min="0"
+          max="100"
+          value={pos}
+          onChange={(e) => setPos(Number(e.target.value))}
+          className="absolute left-4 right-4 bottom-4"
+        />
+      </div>
+    </div>
+  );
+}
 
 export default ImageEnhancementPage;
