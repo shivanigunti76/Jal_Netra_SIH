@@ -1,6 +1,8 @@
 import os
 import glob
 import chromadb
+import hashlib
+import numpy as np
 
 BASE_DIR = os.path.dirname(__file__)
 DOCS_DIR = os.path.join(BASE_DIR, 'project_docs')
@@ -13,7 +15,7 @@ SYSTEM_NOTE = (
 
 def get_client():
     os.makedirs(DB_DIR, exist_ok=True)
-    # Use new PersistentClient API (no deprecated Settings)
+    # Use PersistentClient with on-disk storage
     return chromadb.PersistentClient(path=DB_DIR)
 
 def load_texts():
@@ -26,19 +28,20 @@ def load_texts():
             ids.append(f'doc-{i}')
     return ids, docs
 
-def simple_hash_embed(texts, dim=384):
-    import math
-    embeddings = []
+def simple_hash_embed(texts):
+    """Deterministic local embedding using SHA-256 per requirement.
+
+    Returns a list of L2-normalized vectors derived from the SHA-256 hash of each text.
+    """
+    vectors = []
     for t in texts:
-        vec = [0.0] * dim
-        for tok in t.lower().split():
-            h = abs(hash(tok)) % dim
-            vec[h] += 1.0
-        # L2 normalize
-        norm = math.sqrt(sum(v*v for v in vec)) or 1.0
-        vec = [v / norm for v in vec]
-        embeddings.append(vec)
-    return embeddings
+        h = hashlib.sha256(t.encode("utf-8")).hexdigest()
+        ints = [int(h[i:i+4], 16) for i in range(0, 64, 4)]
+        vec = np.array(ints, dtype=float)
+        norm = np.linalg.norm(vec) or 1.0
+        vec = vec / norm
+        vectors.append(vec.tolist())
+    return vectors
 
 def main():
     client = get_client()
@@ -47,14 +50,20 @@ def main():
         print('No .txt files found in project_docs/. Add files and re-run.')
         return
     try:
+        # Overwrite existing collection if present
         client.delete_collection(COLLECTION_NAME)
     except Exception:
         pass
     col = client.create_collection(COLLECTION_NAME)
-    # Offline-friendly embeddings to avoid model downloads
+    # Compute embeddings locally
     embs = simple_hash_embed(docs)
-    col.add(documents=docs, ids=ids, metadatas=[{"source":"project_docs"} for _ in ids], embeddings=embs)
-    # PersistentClient writes to disk automatically; no explicit persist()
+    col.add(
+        documents=docs,
+        ids=ids,
+        metadatas=[{"source": "project_docs"} for _ in ids],
+        embeddings=embs,
+    )
+    # PersistentClient writes to disk automatically
     print(f'Indexed {len(docs)} documents into collection "{COLLECTION_NAME}" at {DB_DIR}.')
 
 if __name__ == '__main__':

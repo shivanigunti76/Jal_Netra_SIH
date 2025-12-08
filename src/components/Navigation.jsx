@@ -221,17 +221,6 @@ const Navigation = () => {
                         Update Profile
                       </Link>
                       <Link
-                        to="/change-password"
-                        className={`w-full text-left px-3 py-2 rounded-md transition-colors block ${
-                          theme === 'dark' 
-                            ? 'hover:bg-cyan-600/20 text-cyan-200' 
-                            : 'hover:bg-gray-100 text-gray-700'
-                        }`}
-                        onClick={() => setIsSettingsOpen(false)}
-                      >
-                        Change Password
-                      </Link>
-                      <Link
                         to="/history"
                         className={`w-full text-left px-3 py-2 rounded-md transition-colors block ${
                           theme === 'dark' 

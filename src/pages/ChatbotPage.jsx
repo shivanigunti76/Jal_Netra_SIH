@@ -8,6 +8,7 @@ import { useLocation } from 'react-router-dom';
 const ChatbotPage = () => {
   const location = useLocation();
   const { theme } = useTheme();
+  const initialResultData = location.state?.resultData;
   const [messages, setMessages] = useState([
     {
       id: '1',
@@ -19,6 +20,7 @@ const ChatbotPage = () => {
   const [inputValue, setInputValue] = useState('');
   const [isTyping, setIsTyping] = useState(false);
   const messagesEndRef = useRef(null);
+  const hasInjectedContextRef = useRef(false);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -29,20 +31,23 @@ const ChatbotPage = () => {
   }, [messages]);
 
   useEffect(() => {
-    // Load data from navigation state if available
-    if (location.state) {
-      const { analysisResults, enhancedImage } = location.state;
-      if (analysisResults || enhancedImage) {
-        const contextMessage = {
-          id: Date.now().toString(),
-          text: `Context loaded: ${analysisResults ? `Analysis Results: ${analysisResults}` : ''} ${enhancedImage ? `Enhanced Image: ${enhancedImage}` : ''}`,
-          sender: 'bot',
-          timestamp: new Date()
-        };
-        setMessages((prev) => [...prev, contextMessage]);
-      }
+    // If result data was provided via navigation, inject an initial bot message once
+    if (initialResultData && !hasInjectedContextRef.current) {
+      const { metrics, annotated, source } = initialResultData;
+      const metricText = metrics ? `PSNR: ${metrics.psnr ?? 'N/A'}, SSIM: ${metrics.ssim ?? 'N/A'}, UIQM/UQI: ${metrics.uqim ?? metrics.uqi ?? 'N/A'}` : 'No metrics available';
+      const detectionText = annotated ? `Annotated media present.` : 'No annotated media.';
+      const intro = "You opened the chatbot with analysis results. I can now explain metrics, enhancement differences, threat detections, or image quality. Ask anything!";
+      const details = `Source: ${source || 'unknown'}\n${metricText}\n${detectionText}`;
+      const contextMessage = {
+        id: Date.now().toString(),
+        text: `${intro}\n\n${details}`,
+        sender: 'bot',
+        timestamp: new Date()
+      };
+      hasInjectedContextRef.current = true;
+      setMessages((prev) => [...prev, contextMessage]);
     }
-  }, [location.state]);
+  }, [initialResultData]);
 
   // Stable random seeds to avoid re-render blinking
   const particleSeeds = useMemo(() => Array.from({ length: 10 }, () => ({
@@ -71,7 +76,7 @@ const ChatbotPage = () => {
       const res = await fetch('http://localhost:5000/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: userMessage.text })
+        body: JSON.stringify({ question: userMessage.text, contextData: initialResultData || null })
       });
       const data = await res.json();
       const botMessage = {
@@ -324,7 +329,36 @@ const ChatbotPage = () => {
           </div>
 
           {/* Messages Area */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-6 custom-scrollbar">
+            <div className="flex-1 overflow-y-auto p-4 space-y-6 custom-scrollbar">
+              {/* Optional media preview from initial result data */}
+              {initialResultData && (
+                <div className="mb-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* Enhanced media */}
+                    {initialResultData.enhanced && (
+                      <div className="text-center">
+                        <p className={`text-xs mb-2 ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'}`}>Enhanced</p>
+                        {initialResultData.isVideo ? (
+                          <video src={initialResultData.enhanced} autoPlay muted loop playsInline className="w-full h-48 object-cover rounded-lg border border-cyan-500/20" />
+                        ) : (
+                          <img src={initialResultData.enhanced} alt="Enhanced" className="w-full h-48 object-cover rounded-lg border border-cyan-500/20" />
+                        )}
+                      </div>
+                    )}
+                    {/* Annotated media */}
+                    {initialResultData.annotated && (
+                      <div className="text-center">
+                        <p className={`text-xs mb-2 ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'}`}>Annotated</p>
+                        {initialResultData.isVideo ? (
+                          <video src={initialResultData.annotated} autoPlay muted loop playsInline className="w-full h-48 object-cover rounded-lg border border-cyan-500/20" />
+                        ) : (
+                          <img src={initialResultData.annotated} alt="Annotated" className="w-full h-48 object-cover rounded-lg border border-cyan-500/20" />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             <AnimatePresence>
               {messages.map((message, index) => (
                 <MessageBubble key={message.id} message={message} index={index} />

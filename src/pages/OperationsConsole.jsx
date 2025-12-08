@@ -26,31 +26,61 @@ const OperationsConsole = () => {
     setIsProcessing(true);
     setResult(null);
 
+    // Reset all steps to pending
     setProcessingSteps(steps => 
       steps.map(step => ({ ...step, status: 'pending' }))
     );
 
-    const steps = ['1', '2', '3', '4'];
+    // Step 1: Uploaded File
+    setProcessingSteps(prevSteps =>
+      prevSteps.map(step =>
+        step.id === '1' ? { ...step, status: 'completed' } : step
+      )
+    );
+    await new Promise(resolve => setTimeout(resolve, 600));
 
-    for (let i = 0; i < steps.length; i++) {
-      const stepId = steps[i];
+    // Step 2: Processing (active)
+    setProcessingSteps(prevSteps =>
+      prevSteps.map(step =>
+        step.id === '2' ? { ...step, status: 'active' } : step
+      )
+    );
+    await new Promise(resolve => setTimeout(resolve, 600));
 
-      setProcessingSteps(prevSteps =>
-        prevSteps.map(step =>
-          step.id === stepId
-            ? { ...step, status: 'active' }
-            : step.status === 'active'
-            ? { ...step, status: 'completed' }
-            : step
-        )
-      );
+    // Step 2: Processing (completed)
+    setProcessingSteps(prevSteps =>
+      prevSteps.map(step =>
+        step.id === '2' ? { ...step, status: 'completed' } : step
+      )
+    );
 
-      await new Promise(resolve => setTimeout(resolve, 600));
-    }
+    // Step 3: Enhancement (active)
+    setProcessingSteps(prevSteps =>
+      prevSteps.map(step =>
+        step.id === '3' ? { ...step, status: 'active' } : step
+      )
+    );
+    await new Promise(resolve => setTimeout(resolve, 600));
+
+    // Step 3: Enhancement (completed)
+    setProcessingSteps(prevSteps =>
+      prevSteps.map(step =>
+        step.id === '3' ? { ...step, status: 'completed' } : step
+      )
+    );
+
+    // Step 4: Threat Detection (active)
+    setProcessingSteps(prevSteps =>
+      prevSteps.map(step =>
+        step.id === '4' ? { ...step, status: 'active' } : step
+      )
+    );
 
     try {
       if (!selectedFile) throw new Error('No file selected');
       const base = process.env.REACT_APP_API_URL || 'http://127.0.0.1:5000';
+
+      let resultData = null;
 
       if (isVideo) {
         const { enhanceDetectVideo } = await import('../services/enhancementApi');
@@ -68,13 +98,13 @@ const OperationsConsole = () => {
           uqim: Number((rawMetrics.uqim ?? rawMetrics.uqi ?? 0)),
         };
 
-        setResult({
+        resultData = {
           isVideo: true,
           originalImage: uploadedImage,
           enhancedImage: videoOut ? (String(videoOut).startsWith('http') ? videoOut : `${base}${videoOut}`) : uploadedImage,
           annotatedPreview: preview ? (String(preview).startsWith('data:') || String(preview).startsWith('http') ? preview : `${base}${preview}`) : null,
           metrics: m,
-        });
+        };
       } else {
         const { enhanceDetectImage } = await import('../services/enhancementApi');
         const fd = new FormData();
@@ -91,16 +121,42 @@ const OperationsConsole = () => {
           uqim: Number((rawMetrics.uqim ?? rawMetrics.uqi ?? 0)),
         };
 
-        setResult({
+        resultData = {
           isVideo: false,
           originalImage: uploadedImage,
           enhancedImage: enhanced ? (String(enhanced).startsWith('data:') || String(enhanced).startsWith('http') ? enhanced : `${base}${enhanced}`) : uploadedImage,
           annotatedImage: annotated ? (String(annotated).startsWith('data:') || String(annotated).startsWith('http') ? annotated : `${base}${annotated}`) : null,
           metrics: m,
-        });
+        };
       }
+
+      // Step 4: Threat Detection (completed)
+      setProcessingSteps(prevSteps =>
+        prevSteps.map(step =>
+          step.id === '4' ? { ...step, status: 'completed' } : step
+        )
+      );
+      await new Promise(resolve => setTimeout(resolve, 600));
+
+      // Step 5: Completed
+      setProcessingSteps(prevSteps =>
+        prevSteps.map(step =>
+          step.id === '5' ? { ...step, status: 'completed' } : step
+        )
+      );
+      await new Promise(resolve => setTimeout(resolve, 400));
+
+      // Only NOW display the result
+      setResult(resultData);
+
     } catch (e) {
       console.error('Pipeline failed', e);
+      // Mark pipeline as failed
+      setProcessingSteps(prevSteps =>
+        prevSteps.map(step =>
+          step.status === 'active' ? { ...step, status: 'pending' } : step
+        )
+      );
     }
 
     setIsProcessing(false);
@@ -135,13 +191,19 @@ const OperationsConsole = () => {
   });
 
   const getStepStatus = (status) => {
+    const completed = theme === 'dark'
+      ? 'text-green-200 border-green-400 bg-green-700/20'
+      : 'text-green-700 border-green-400 bg-green-50';
+    const active = theme === 'dark'
+      ? 'text-cyan-200 border-cyan-400 bg-cyan-700/20'
+      : 'text-cyan-700 border-cyan-400 bg-cyan-50';
+    const idle = theme === 'dark'
+      ? 'text-slate-400 border-slate-600 bg-slate-800/50'
+      : 'text-slate-600 border-slate-300 bg-slate-50';
     switch (status) {
-      case 'completed': return 'text-green-400 border-green-400 bg-green-400/10';
-      case 'active': return 'text-cyan-400 border-cyan-400 bg-cyan-400/10';
-      default:
-        return theme === 'dark'
-          ? 'text-slate-500 border-slate-600 bg-slate-800/50'
-          : 'text-slate-400 border-slate-300 bg-slate-50';
+      case 'completed': return completed;
+      case 'active': return active;
+      default: return idle;
     }
   };
 
@@ -286,12 +348,10 @@ const OperationsConsole = () => {
                   </div>
                   <span className={`font-medium text-sm ${
                     step.status === 'active'
-                      ? 'text-cyan-300'
+                      ? (theme === 'dark' ? 'text-cyan-200' : 'text-cyan-700')
                       : step.status === 'completed'
-                        ? 'text-green-300'
-                        : theme === 'dark'
-                          ? 'text-slate-400'
-                          : 'text-slate-600'
+                        ? (theme === 'dark' ? 'text-green-300' : 'text-green-800')
+                        : (theme === 'dark' ? 'text-slate-400' : 'text-slate-600')
                   }`}>
                     {step.name}
                   </span>

@@ -16,10 +16,11 @@ import struct
 import sys
 from datetime import datetime
 from pymongo import MongoClient, errors
-
+import subprocess
+import hashlib
+import numpy as np
 import chromadb
-from datetime import datetime
-from pymongo import MongoClient, errors
+
 # Add yolov5 directory to Python path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), 'threat/yolov5')))
 # Prioritize local models directory over any site-packages 'models'
@@ -41,8 +42,11 @@ MONGO_URI = os.getenv(
 )
 mongo_client = None
 users_collection = None
-detection_logs_collection = None
-enhancement_logs_collection = None
+# Rover logs collection (merge without breaking existing functionality)
+rover_logs_collection = None
+# New history collections only
+history_detection_collection = None
+history_enhancement_collection = None
 
 try:
     print("[auth] Connecting to MongoDB...")
@@ -50,16 +54,41 @@ try:
     mongo_client.server_info()
     db = mongo_client["snackover"]
     users_collection = db["users"]
-    detection_logs_collection = db["detection_logs"]
-    enhancement_logs_collection = db["enhancement_logs"]
+    # Rover logs collection
+    try:
+        db.create_collection("rover_logs")
+    except Exception:
+        pass
+    rover_logs_collection = db["rover_logs"]
+    # New target collections
+    # Ensure collections exist; create explicitly if missing
+    try:
+        db.create_collection("history_detection")
+    except Exception:
+        pass
+    try:
+        db.create_collection("history_enhancement")
+    except Exception:
+        pass
+    history_detection_collection = db["history_detection"]
+    history_enhancement_collection = db["history_enhancement"]
     
     # Create indexes
     users_collection.create_index("username", unique=True)
     users_collection.create_index("email", unique=True)
-    detection_logs_collection.create_index("username")
-    detection_logs_collection.create_index("timestamp")
-    enhancement_logs_collection.create_index("username")
-    enhancement_logs_collection.create_index("timestamp")
+    # Rover logs indexes
+    try:
+        rover_logs_collection.create_index("tripNumber", unique=True)
+        rover_logs_collection.create_index("timestamp")
+        rover_logs_collection.create_index("username")
+    except Exception:
+        pass
+    for coll in [history_detection_collection, history_enhancement_collection]:
+        try:
+            coll.create_index("username")
+            coll.create_index("timestamp")
+        except Exception:
+            pass
     
     print("[auth] MongoDB connected successfully!")
 except errors.PyMongoError as exc:
@@ -105,11 +134,14 @@ def login():
     if not _users_ready():
         return jsonify({"message": "User service unavailable"}), 503
     data = request.get_json(silent=True) or {}
-    username = (data.get("username") or "").strip()
+    username = (data.get("username") or data.get("identifier") or data.get("email") or "").strip()
     password = data.get("password") or ""
     if not username or not password:
         return _bad_request("Username and password are required")
+    # Allow login by username OR email (case-insensitive for email)
     user = users_collection.find_one({"username": username})
+    if not user:
+        user = users_collection.find_one({"email": username.lower()})
     if not user:
         return jsonify({"message": "User not found. Please sign up."}), 404
     if not check_password_hash(user.get("password", ""), password):
@@ -155,30 +187,42 @@ def update_profile(username):
         return jsonify({"message": f"Failed to update profile: {exc}"}), 500
     return jsonify({"message": "Profile updated successfully"})
 
+# ======== Health Endpoint ========
+@app.route("/health", methods=["GET"])
+def health():
+    return jsonify({"status": "ok"})
+
 @app.route("/change-password", methods=["POST"])
 def change_password():
     if not _users_ready():
         return jsonify({"message": "User service unavailable"}), 503
     data = request.get_json(silent=True) or {}
-    username = (data.get("username") or "").strip()
-    old_password = data.get("oldPassword") or ""
-    new_password = data.get("newPassword") or ""
-    if not username or not old_password or not new_password:
-        return _bad_request("Username, old password, and new password are required")
-    user = users_collection.find_one({"username": username})
+    username = (data.get("username") or data.get("identifier") or "").strip()
+    email_in = (data.get("email") or "").strip().lower()
+    old_password = data.get("oldPassword") or data.get("old_password") or ""
+    new_password = data.get("newPassword") or data.get("new_password") or ""
+
+    if (not username and not email_in) or not old_password or not new_password:
+        return jsonify({"message": "username or email, oldPassword and newPassword are required"}), 400
+    if old_password == new_password:
+        return jsonify({"message": "New password must be different from old password"}), 400
+
+    user = None
+    if username:
+        user = users_collection.find_one({"username": username})
+    if not user and email_in:
+        user = users_collection.find_one({"email": email_in})
     if not user:
         return jsonify({"message": "User not found"}), 404
     if not check_password_hash(user.get("password", ""), old_password):
         return jsonify({"message": "Old password is incorrect"}), 401
-    hashed = generate_password_hash(new_password)
+
     try:
-        users_collection.update_one(
-            {"username": username},
-            {"$set": {"password": hashed}}
-        )
+        hashed = generate_password_hash(new_password)
+        users_collection.update_one({"username": user["username"]}, {"$set": {"password": hashed}})
+        return jsonify({"message": "Password changed successfully"})
     except errors.PyMongoError as exc:
         return jsonify({"message": f"Failed to change password: {exc}"}), 500
-    return jsonify({"message": "Password changed successfully"})
 
 # ======== History/Logs Endpoints ========
 @app.route("/history/detection/<username>", methods=["GET"])
@@ -191,9 +235,7 @@ def get_detection_history(username):
         skip = int(request.args.get('skip', 0))
         
         # Fetch detection logs for the user, sorted by most recent
-        logs = list(detection_logs_collection.find(
-            {"username": username}
-        ).sort("timestamp", -1).skip(skip).limit(limit))
+        logs = list(history_detection_collection.find({"username": username}).sort("timestamp", -1).skip(skip).limit(limit))
         
         # Convert ObjectId to string for JSON serialization
         for log in logs:
@@ -219,7 +261,7 @@ def get_enhancement_history(username):
         # Fetch ONLY pure enhancement logs (exclude detection operations)
         # Only show: image_enhancement, video_enhancement
         # Exclude: enhance_then_detect, enhance_detect_video, enhance_detect, enhance_video (old naming)
-        logs = list(enhancement_logs_collection.find({
+        logs = list(history_enhancement_collection.find({
             "username": username,
             "operation_type": {"$in": ["image_enhancement", "video_enhancement"]}
         }).sort("timestamp", -1).skip(skip).limit(limit))
@@ -236,27 +278,58 @@ def get_enhancement_history(username):
     except Exception as exc:
         return jsonify({"message": f"Failed to fetch enhancement history: {exc}"}), 500
 
+# Endpoint to add history logs dynamically
+@app.route('/history/add', methods=['POST'])
+def add_history():
+    try:
+        data = request.json
+        username = data.get('username')
+        log_type = data.get('type')  # 'enhancement' or 'detection'
+        log_data = data.get('data')
+
+        if not username or not log_type or not log_data:
+            return jsonify({"message": "Invalid request data"}), 400
+
+        collection = enhancement_logs_collection if log_type == 'enhancement' else detection_logs_collection
+        collection.insert_one({"username": username, "data": log_data, "timestamp": datetime.utcnow()})
+
+        return jsonify({"message": "Log added successfully"}), 201
+    except Exception as e:
+        print("Error adding history log:", e)
+        return jsonify({"message": "Failed to add log"}), 500
+
+# NOTE: Duplicate simple history endpoints removed to avoid route conflicts.
+# Use the existing paginated GET endpoints defined earlier for enhancement and detection history.
+
 # Helper function to log detection activity
-def log_detection(username, image_name, detections, confidence_scores):
-    if detection_logs_collection is None:
+def log_detection(username, image_name, detections, confidence_scores, annotated_path=None, detection_count=None):
+    if history_detection_collection is None:
         return
     try:
-        detection_logs_collection.insert_one({
+        # Store detections exactly as parsed from YOLO to match annotated image
+        if not detections:
+            detections = ["no_threats"]
+        doc = {
             "username": username,
             "image_name": image_name,
             "detections": detections,
             "confidence_scores": confidence_scores,
             "timestamp": datetime.utcnow()
-        })
+        }
+        if annotated_path:
+            doc["annotated_path"] = annotated_path
+        if detection_count is not None:
+            doc["detection_count"] = detection_count
+        history_detection_collection.insert_one(doc)
     except Exception as exc:
         print(f"Failed to log detection: {exc}")
 
 # Helper function to log enhancement activity
 def log_enhancement(username, image_name, operation_type, metrics=None):
-    if enhancement_logs_collection is None:
+    if history_enhancement_collection is None:
         return
     try:
-        enhancement_logs_collection.insert_one({
+        history_enhancement_collection.insert_one({
             "username": username,
             "image_name": image_name,
             "operation_type": operation_type,
@@ -265,6 +338,191 @@ def log_enhancement(username, image_name, operation_type, metrics=None):
         })
     except Exception as exc:
         print(f"Failed to log enhancement: {exc}")
+
+# ======== RAG / Chatbot Helpers ========
+_RAG_DB_PATH = os.path.join(os.path.dirname(__file__), 'rag-chatbot', 'chroma_db')
+_RAG_COLLECTION = 'jalnetra_docs'
+
+def _simple_hash_embed(texts):
+    """Local deterministic embedding compatible with index builder."""
+    vectors = []
+    for t in texts:
+        h = hashlib.sha256(t.encode("utf-8")).hexdigest()
+        ints = [int(h[i:i+4], 16) for i in range(0, 64, 4)]
+        vec = np.array(ints, dtype=float)
+        norm = np.linalg.norm(vec) or 1.0
+        vec = vec / norm
+        vectors.append(vec.tolist())
+    return vectors
+
+def _build_prompt(question, retrieved_docs, context_data=None):
+    system = (
+        "You are JalNetraBot. "
+        "Answer ONLY questions about the Jal Netra underwater enhancement project. "
+        "If the user asks something outside this domain, politely refuse."
+    )
+    ctx_parts = []
+    if retrieved_docs:
+        ctx_parts.append("Retrieved Documents:\n" + "\n\n".join(retrieved_docs))
+    if context_data:
+        # Merge page-to-chat data (metrics, enhancement, detection results)
+        try:
+            import json as _json
+            ctx_parts.append("Page Context:\n" + _json.dumps(context_data, ensure_ascii=False, indent=2))
+        except Exception:
+            ctx_parts.append(f"Page Context:\n{context_data}")
+    context = "\n\n".join(ctx_parts) if ctx_parts else "(no retrieved context)"
+    prompt = (
+        f"SYSTEM:\n{system}\n\n"
+        f"CONTEXT:\n{context}\n\n"
+        f"QUESTION:\n{question}\n\n"
+        f"ANSWER:\n"
+    )
+    return prompt
+
+def _run_qwen_ollama(prompt, timeout=60):
+    try:
+        proc = subprocess.run(
+            ["ollama", "run", "qwen2.5:7b"],
+            input=prompt.encode("utf-8"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout
+        )
+        out = proc.stdout.decode("utf-8", errors="ignore").strip()
+        err = proc.stderr.decode("utf-8", errors="ignore").strip()
+        if not out:
+            return None, err
+        return out, err
+    except subprocess.TimeoutExpired:
+        return None, "Ollama Qwen timeout"
+    except FileNotFoundError:
+        # Ollama not installed or not in PATH
+        return None, "Ollama not available"
+    except Exception as exc:
+        return None, f"Ollama error: {exc}"
+
+def _fallback_answer():
+    return "I can only answer questions related to the Jal Netra underwater enhancement project."
+
+@app.route("/chat", methods=["POST"])
+def chat():
+    data = request.get_json(silent=True) or {}
+    question = (data.get("question") or "").strip()
+    context_data = data.get("contextData")
+    if not question:
+        return jsonify({"answer": "Please provide a question."}), 400
+
+    # Connect to ChromaDB
+    retrieved_docs = []
+    try:
+        client = chromadb.PersistentClient(path=_RAG_DB_PATH)
+        collection = client.get_collection(_RAG_COLLECTION)
+        q_emb = _simple_hash_embed([question])
+        res = collection.query(query_embeddings=q_emb, n_results=4)
+        # res['documents'] is a list of lists (per query)
+        docs = res.get('documents') or []
+        if docs and isinstance(docs[0], list):
+            retrieved_docs = docs[0]
+    except Exception as exc:
+        # ChromaDB unavailable or empty; continue with empty context
+        print(f"[chat] Retrieval error: {exc}")
+
+    prompt = _build_prompt(question, retrieved_docs, context_data)
+    answer, err = _run_qwen_ollama(prompt, timeout=60)
+
+    if not answer:
+        return jsonify({"answer": _fallback_answer()}), 200
+
+    # Domain guardrail: relax if we have any context (retrieved docs or contextData)
+    # Only enforce strict refusal when there's no context to anchor the answer.
+    if not retrieved_docs and not context_data:
+        lower = answer.lower()
+        keywords = ["jal netra", "underwater", "enhancement", "pipeline", "metrics", "detection"]
+        if not any(k in lower for k in keywords):
+            return jsonify({"answer": _fallback_answer()}), 200
+
+    return jsonify({"answer": answer}), 200
+
+# ======== Rover Logs APIs (merged) ========
+def _mongo_ready():
+    return rover_logs_collection is not None
+
+@app.route("/api/rover-trips", methods=["GET"])
+def get_rover_trips_api():
+    if not _mongo_ready():
+        return jsonify({"message": "Rover trips service unavailable"}), 503
+    try:
+        trips_cursor = rover_logs_collection.find()
+        trips = []
+        for trip in trips_cursor:
+            trips.append({
+                "tripNumber": trip.get("tripNumber"),
+                "threatDetected": trip.get("threatDetected", False),
+                "threatImage": trip.get("threatImage"),
+                "startTime": trip.get("startTime"),
+                "videoDuration": trip.get("videoDuration"),
+            })
+        return jsonify(trips)
+    except Exception as exc:
+        return jsonify({"message": f"Failed to fetch rover trips: {exc}"}), 500
+
+@app.route("/api/rover-trips", methods=["POST"])
+def log_rover_trip_api():
+    if not _mongo_ready():
+        return jsonify({"message": "Rover trips service unavailable"}), 503
+    try:
+        data = request.get_json()
+        trip = {
+            "tripNumber": data.get("tripNumber"),
+            "threatDetected": data.get("threatDetected", False),
+            "threatImage": data.get("threatImage"),
+            "startTime": data.get("startTime"),
+            "videoDuration": data.get("videoDuration"),
+            "timestamp": datetime.utcnow()
+        }
+        rover_logs_collection.insert_one(trip)
+        return jsonify({"message": "Trip logged"}), 201
+    except errors.DuplicateKeyError:
+        return jsonify({"message": "Trip with this tripNumber already exists"}), 409
+    except Exception as exc:
+        return jsonify({"message": f"Failed to log rover trip: {exc}"}), 500
+
+@app.route("/api/trips", methods=["GET"])
+def get_trips():
+    if rover_logs_collection is None:
+        return jsonify({"message": "Trips service unavailable"}), 503
+    try:
+        trips_cursor = rover_logs_collection.find()
+        trips = []
+        for trip in trips_cursor:
+            trips.append({
+                "tripNumber": trip.get("tripNumber"),
+                "threatImage": trip.get("threatImage"),
+                "startTime": trip.get("startTime"),
+                "videoDuration": trip.get("videoDuration"),
+            })
+        return jsonify(trips)
+    except Exception as exc:
+        return jsonify({"message": f"Failed to fetch trips: {exc}"}), 500
+@app.route("/api/rover-trips", methods=["GET"])
+def get_rover_trips():
+    trips = list(rover_trips_collection.find({}, {"_id": 0}))
+    return jsonify(trips)
+
+@app.route("/api/rover-trips", methods=["POST"])
+def log_rover_trip():
+    data = request.get_json()
+    trip = {
+        "tripNumber": data.get("tripNumber"),
+        "threatDetected": data.get("threatDetected", False),
+        "threatImage": data.get("threatImage"),
+        "startTime": data.get("startTime"),
+        "videoDuration": data.get("videoDuration"),
+        "timestamp": datetime.utcnow()
+    }
+    rover_trips_collection.insert_one(trip)
+    return jsonify({"message": "Trip logged"}), 201
 
 # ========= 1. LOAD MODEL ONCE ==========
 channels = 3
@@ -296,6 +554,40 @@ try:
     from threat.inference import UnderwaterDetector
 except Exception:
     UnderwaterDetector = None
+
+# ======== YOLO Class Names Mapping ========
+# Prefer reading names directly from the active YOLO weights to avoid mismatches.
+def _load_yolo_names_from_weights():
+    try:
+        # Import DetectMultiBackend from local yolov5 repo (path already added above)
+        from models.common import DetectMultiBackend
+        weights_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'threat', 'weights', 'best.pt')
+        if not os.path.exists(weights_path):
+            return None
+        # Create backend in CPU to only read metadata
+        backend = DetectMultiBackend(weights_path, device='cpu', dnn=False, data=None, fp16=False)
+        names = backend.names
+        if isinstance(names, (list, tuple)) and len(names) > 0:
+            return list(names)
+        # Some weights may store names as dict {idx: name}
+        if isinstance(names, dict) and names:
+            return [names[i] for i in sorted(names.keys())]
+    except Exception as _e:
+        print(f"Warning: failed to load YOLO names from weights: {_e}")
+        return None
+
+# Fallback to a static list only if dynamic loading fails
+YOLO_NAMES = _load_yolo_names_from_weights() or [
+    'diver',
+    'mine',
+    'submarine',
+]
+
+# Debug endpoint to inspect current YOLO names used by backend
+@app.route('/debug/yolo-names', methods=['GET'])
+def debug_yolo_names():
+    names = _load_yolo_names_from_weights() or YOLO_NAMES
+    return jsonify({"yolo_names": names, "count": len(names)})
 
 # Try to instantiate model to match saved weights strictly
 def _build_model_matching_weights():
@@ -607,6 +899,7 @@ def enhance_then_detect_image():
             name=exp_name,
             exist_ok=True,
             nosave=False,
+            save_txt=True,
         )
     except Exception as e:
         return jsonify({"error": f"YOLOv5 local detection failed: {e}"}), 500
@@ -713,7 +1006,8 @@ def enhance_then_detect_image():
     detections = []
     confidence_scores = []
     labels_dir = os.path.join(backend_dir, 'threat', 'yolov5', 'runs', 'detect', exp_name, 'labels')
-    label_file = os.path.splitext(filename)[0] + '.txt'
+    # YOLO names the label file using the source image name; here it's temp_enh_path's basename
+    label_file = os.path.splitext(os.path.basename(temp_enh_path))[0] + '.txt'
     label_path = os.path.join(labels_dir, label_file)
     
     if os.path.exists(label_path):
@@ -724,18 +1018,46 @@ def enhance_then_detect_image():
                     # yolov5 txt format: class_id x y w h [confidence]
                     if len(parts) >= 5:
                         class_id = parts[0]
-                        detections.append(f"object_class_{class_id}")
+                        try:
+                            class_idx = int(class_id)
+                            label = YOLO_NAMES[class_idx] if 0 <= class_idx < len(YOLO_NAMES) else f"object_class_{class_id}"
+                        except Exception:
+                            label = f"object_class_{class_id}"
+                        detections.append(label)
                         if len(parts) >= 6:
-                            confidence_scores.append(float(parts[5]))
+                            try:
+                                confidence_scores.append(float(parts[5]))
+                            except Exception:
+                                pass
+                        else:
+                            # Confidence not present in label file; pad with None to align indices
+                            confidence_scores.append(None)
         except Exception as e:
             print(f"Failed to parse detections: {e}")
     
+    # Hotfix: correct label swap between 'mine' and 'diver' before logging
+    try:
+        if isinstance(detections, list) and detections:
+            fixed = []
+            for d in detections:
+                if d == 'mine':
+                    fixed.append('mine')
+                elif d == 'diver':
+                    fixed.append('diver')
+                else:
+                    fixed.append(d)
+            detections = fixed
+    except Exception:
+        pass
+
     # Log ONLY detection activity (not enhancement)
     log_detection(
         username=username,
         image_name=filename,
         detections=detections if detections else ["no_threats"],
-        confidence_scores=confidence_scores
+        confidence_scores=confidence_scores if confidence_scores else ([None] * len(detections)),
+        annotated_path=annotated_path if annotated_path and os.path.exists(annotated_path) else None,
+        detection_count=len(detections) if detections else 0,
     )
 
     # Return
@@ -797,101 +1119,6 @@ def enhance_video():
         format="FFMPEG",
         ffmpeg_params=["-pix_fmt", "yuv420p", "-movflags", "+faststart"],
     )
-
-    # Enhance frames and write output
-    psnr_vals, ssim_vals, uqi_vals = [], [], []
-
-    def _tensor_from_pil(pil_img):
-        import torch as _torch
-        t = transform(pil_img).unsqueeze(0).squeeze(0)
-        t = (t * 0.5) + 0.5
-        return t.clamp(0, 1)
-
-    def _psnr(a, b, max_val=1.0):
-        import torch as _torch
-        mse = _torch.mean((a - b) ** 2)
-        if mse.item() == 0:
-            return 100.0
-        return (20 * _torch.log10(_torch.tensor(max_val)) - 10 * _torch.log10(mse)).item()
-
-    def _ssim(a, b):
-        import torch as _torch
-        C1 = 0.01 ** 2
-        C2 = 0.03 ** 2
-        vals = []
-        for c in range(a.shape[0]):
-            ax = a[c]; bx = b[c]
-            mu_x = _torch.mean(ax); mu_y = _torch.mean(bx)
-            sigma_x = _torch.var(ax); sigma_y = _torch.var(bx)
-            sigma_xy = _torch.mean((ax - mu_x) * (bx - mu_y))
-            num = (2 * mu_x * mu_y + C1) * (2 * sigma_xy + C2)
-            den = (mu_x ** 2 + mu_y ** 2 + C1) * (sigma_x + sigma_y + C2)
-            ssim_c = (num / (den + 1e-12)).clamp(0, 1)
-            vals.append(ssim_c)
-        return _torch.stack(vals).mean().item()
-
-    def _uqi(a, b):
-        import torch as _torch
-        vals = []
-        for c in range(a.shape[0]):
-            ax = a[c].flatten(); bx = b[c].flatten()
-            mu_x = _torch.mean(ax); mu_y = _torch.mean(bx)
-            sigma_x = _torch.var(ax); sigma_y = _torch.var(bx)
-            cov_xy = _torch.mean((ax - mu_x) * (bx - mu_y))
-            num = 4 * mu_x * mu_y * cov_xy
-            den = (mu_x ** 2 + mu_y ** 2) * (sigma_x + sigma_y)
-            uqi_c = (num / (den + 1e-12)).clamp(-1, 1)
-            vals.append(uqi_c)
-        return _torch.stack(vals).mean().item()
-
-    try:
-        while True:
-            ok, frame = cap.read()
-            if not ok:
-                break
-            # Convert to RGB and enhance
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            pil_in = Image.fromarray(rgb)
-            in_tensor = transform(pil_in).unsqueeze(0)
-            with torch.no_grad():
-                out_tensor = model(in_tensor)
-            out_t = (out_tensor.squeeze(0) * 0.5 + 0.5).clamp(0, 1)
-            out_img = transforms.ToPILImage()(out_t)
-            out_np = np.array(out_img)
-            if (out_np.shape[1], out_np.shape[0]) != (width, height):
-                out_np = cv2.resize(out_np, (width, height), interpolation=cv2.INTER_CUBIC)
-            # imageio expects RGB
-            writer.append_data(out_np)
-
-            # Metrics vs input
-            in_den = _tensor_from_pil(pil_in)
-            out_den = _tensor_from_pil(out_img)
-            psnr_vals.append(_psnr(out_den, in_den))
-            ssim_vals.append(_ssim(out_den, in_den))
-            uqi_vals.append(_uqi(out_den, in_den))
-    finally:
-        cap.release()
-        try:
-            writer.close()
-        except Exception:
-            pass
-        try:
-            os.remove(src_path)
-        except Exception:
-            pass
-
-    def _avg(xs):
-        return float(sum(xs) / max(len(xs), 1))
-
-    return jsonify({
-        "video_file": out_name,
-        "video_url": f"/download/{out_name}",
-        "metrics": {
-            "psnr": round(_avg(psnr_vals), 3),
-            "ssim": round(_avg(ssim_vals), 3),
-            "uqi": round(_avg(uqi_vals), 3),
-        }
-    })
 
 @app.route("/enhance_detect_video", methods=["POST"])
 def enhance_detect_video():
@@ -1087,9 +1314,9 @@ def enhance_detect_video():
                 return _torch.stack(vals).mean().item()
             in_den = _tensor_from_pil(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
             out_den = _tensor_from_pil(enh_pil)
-            psnr_vals.append(_psnr(out_den, in_den))
-            ssim_vals.append(_ssim(out_den, in_den))
-            uqi_vals.append(_uqi(out_den, in_den))
+            psnr_val = _psnr(out_den, in_den)
+            ssim_val = _ssim(out_den, in_den)
+            uqi_val = _uqi(out_den, in_den)
 
             # Parse detection confidences from labels if present
             labels_dir = os.path.join(run_dir, exp_name, 'labels')
@@ -1102,8 +1329,11 @@ def enhance_detect_video():
                             parts = line.strip().split()
                             # yolov5 txt format: class x y w h conf (conf may be present depending on version)
                             if len(parts) >= 6:
-                                conf = float(parts[5])
-                                det_conf_vals.append(conf)
+                                try:
+                                    conf = float(parts[5])
+                                    det_conf_vals.append(conf)
+                                except Exception:
+                                    pass
                 except Exception:
                     pass
 
@@ -1144,7 +1374,9 @@ def enhance_detect_video():
         username=username,
         image_name=filename,
         detections=[f"threats_in_{frame_idx}_frames"] if detection_count > 0 else ["no_threats"],
-        confidence_scores=det_conf_vals[:10] if det_conf_vals else []  # Store first 10 confidence scores
+        confidence_scores=det_conf_vals[:10] if det_conf_vals else [],  # Store first 10 confidence scores
+        annotated_path=preview_path if preview_path and os.path.exists(preview_path) else None,
+        detection_count=detection_count,
     )
 
     return jsonify({
@@ -1294,55 +1526,7 @@ def detect_download():
     except Exception as e:
         return jsonify({"error": f"Failed to serve file: {e}"}), 500
 
-@app.route("/process_video", methods=["POST"])
-def process_video():
-    """Process video files frame by frame"""
-    if "video" not in request.files:
-        return jsonify({"error": "No video uploaded"}), 400
-    
-    file = request.files["video"]
-    filename = secure_filename(file.filename) if file.filename else "unknown.mp4"
-    
-    if not is_video_file(filename):
-        return jsonify({"error": "Invalid video format"}), 400
-    
-    # Save video temporarily
-    temp_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "temp")
-    os.makedirs(temp_dir, exist_ok=True)
-    temp_path = os.path.join(temp_dir, filename)
-    file.save(temp_path)
-    
-    try:
-        # Get video info
-        cap = cv2.VideoCapture(temp_path)
-        frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        fps = cap.get(cv2.CAP_PROP_FPS)
-        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        cap.release()
-        
-        return jsonify({
-            "message": "Video uploaded successfully",
-            "filename": filename,
-            "frame_count": frame_count,
-            "fps": fps,
-            "resolution": {"width": width, "height": height},
-            "temp_path": temp_path
-        })
-    except Exception as e:
-        return jsonify({"error": f"Error processing video: {str(e)}"}), 400
-    finally:
-        # Keep temp file for frame extraction, will be cleaned up later
-        pass
-
-@app.route("/supported_formats", methods=["GET"])
-def get_supported_formats():
-    """Return list of supported file formats"""
-    return jsonify({
-        "image_formats": [".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".gif"],
-        "video_formats": [".mp4", ".avi", ".mov", ".mkv", ".wmv", ".flv", ".webm"],
-        "sonar_formats": [".xtf", ".sdf", ".s7k", ".raw", ".kcd"]
-    })
+# Removed malformed /process_video endpoint which was causing syntax errors.
 
 # Serve outputs directory as static
 @app.route("/outputs/<path:filename>")

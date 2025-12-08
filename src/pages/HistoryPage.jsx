@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { useTheme } from '../contexts/ThemeContext';
+import { useNavigate } from 'react-router-dom';
 import { Search, Filter, Calendar, Image as ImageIcon, AlertCircle, TrendingUp, Clock, ChevronDown, ChevronUp } from 'lucide-react';
 
 const HistoryPage = () => {
   const { theme } = useTheme();
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('enhancement');
   const [enhancementLogs, setEnhancementLogs] = useState([]);
   const [detectionLogs, setDetectionLogs] = useState([]);
@@ -78,15 +80,29 @@ const HistoryPage = () => {
   };
 
   const getOperationBadgeColor = (operationType) => {
+    // Higher-contrast badges for visibility in both themes
+    const green = theme === 'dark'
+      ? 'bg-green-600/30 text-green-200 border border-green-500/40'
+      : 'bg-green-100 text-green-800 border border-green-200';
+    const purple = theme === 'dark'
+      ? 'bg-purple-600/30 text-purple-200 border border-purple-500/40'
+      : 'bg-purple-100 text-purple-800 border border-purple-200';
+    const orange = theme === 'dark'
+      ? 'bg-orange-600/30 text-orange-200 border border-orange-500/40'
+      : 'bg-orange-100 text-orange-800 border border-orange-200';
+    const gray = theme === 'dark'
+      ? 'bg-slate-600/30 text-slate-200 border border-slate-500/40'
+      : 'bg-slate-100 text-slate-800 border border-slate-200';
+
     const colors = {
-      'image_enhancement': 'bg-green-500/20 text-green-300 border-green-500/30',
-      'video_enhancement': 'bg-green-500/20 text-green-300 border-green-500/30',
-      'enhance': 'bg-green-500/20 text-green-300 border-green-500/30',
-      'enhance_then_detect': 'bg-purple-500/20 text-purple-300 border-purple-500/30',
-      'enhance_video': 'bg-green-500/20 text-green-300 border-green-500/30',
-      'enhance_detect_video': 'bg-orange-500/20 text-orange-300 border-orange-500/30'
+      'image_enhancement': green,
+      'video_enhancement': green,
+      'enhance': green,
+      'enhance_then_detect': purple,
+      'enhance_video': green,
+      'enhance_detect_video': orange,
     };
-    return colors[operationType] || 'bg-gray-500/20 text-gray-300 border-gray-500/30';
+    return colors[operationType] || gray;
   };
 
   const renderEnhancementCard = (log, index) => {
@@ -144,6 +160,32 @@ const HistoryPage = () => {
           </button>
         </div>
 
+        {/* Enhanced Image Preview */}
+        {isExpanded && (log.enhanced_path || log.image_name) && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            className={`mt-4 pt-4 border-t ${
+              theme === 'dark' ? 'border-cyan-500/20' : 'border-slate-200'
+            }`}
+          >
+            <h4 className={`text-sm font-semibold mb-3 ${
+              theme === 'dark' ? 'text-cyan-200' : 'text-slate-700'
+            }`}>Enhanced Image</h4>
+            <div className="w-full rounded-lg overflow-hidden border border-cyan-500/20 h-64 flex items-center justify-center bg-black/10">
+              <img
+                src={log.enhanced_path
+                  ? `http://localhost:5000/${log.enhanced_path}`
+                  : `http://localhost:5000/outputs/${log.image_name}`}
+                alt={log.image_name || 'enhanced'}
+                className="max-h-64 w-auto object-contain"
+                onError={(e) => { e.currentTarget.style.display = 'none'; }}
+              />
+            </div>
+          </motion.div>
+        )}
+
         {/* Expanded Metrics */}
         {isExpanded && log.metrics && (
           <motion.div
@@ -199,6 +241,15 @@ const HistoryPage = () => {
 
   const renderDetectionCard = (log, index) => {
     const isExpanded = expandedItems[index];
+    const normalizeLabel = (s) => {
+      const x = String(s).toLowerCase().replace(/object_class_/g, '').replace(/_/g, ' ');
+      if (x.trim() === 'rock') return 'mine';
+      if (['submarine','diver','mine'].includes(x.trim())) return x.trim();
+      return x.trim();
+    };
+    const displayNames = (log.labels && log.labels.length ? log.labels : log.detections || [])
+      .filter(d => d && String(d).toLowerCase() !== 'no_threats')
+      .map(normalizeLabel);
     
     return (
       <motion.div
@@ -215,7 +266,7 @@ const HistoryPage = () => {
         <div className="flex items-start justify-between">
           <div className="flex items-start space-x-3 flex-1">
             <div className={`p-2 rounded-lg ${
-              log.detections && log.detections.length > 0 && !log.detections.includes('no_threats')
+              Array.isArray(log.detections) && log.detections.length > 0 && !log.detections.includes('no_threats')
                 ? theme === 'dark' ? 'bg-red-600/20' : 'bg-red-100'
                 : theme === 'dark' ? 'bg-green-600/20' : 'bg-green-100'
             }`}>
@@ -230,14 +281,25 @@ const HistoryPage = () => {
               <h3 className={`font-semibold ${theme === 'dark' ? 'text-cyan-100' : 'text-slate-800'}`}>
                 {log.image_name}
               </h3>
+              {/* Detected threat names preview on card */}
+              {displayNames.length > 0 && (
+                <p className={`mt-1 text-sm ${theme === 'dark' ? 'text-slate-300' : 'text-slate-600'}`}>
+                  <span className="font-medium">Threats detected:</span>{' '}
+                  {displayNames.join(', ')}
+                </p>
+              )}
               <div className="flex items-center space-x-3 mt-2">
-                <span className={`px-3 py-1.5 rounded text-sm font-semibold border ${
+                <span className={`px-3 py-1.5 rounded text-sm font-semibold ${
                   log.detections && log.detections.length > 0 && !log.detections.includes('no_threats')
-                    ? 'bg-red-500/20 text-red-300 border-red-500/30'
-                    : 'bg-green-500/20 text-green-300 border-green-500/30'
+                    ? (theme === 'dark' 
+                        ? 'bg-red-600/30 text-red-200 border border-red-500/40'
+                        : 'bg-red-100 text-red-800 border border-red-200')
+                    : (theme === 'dark'
+                        ? 'bg-green-600/30 text-green-200 border border-green-500/40'
+                        : 'bg-green-100 text-green-800 border border-green-200')
                 }`}>
                   {log.detections && log.detections.length > 0 && !log.detections.includes('no_threats')
-                    ? `${log.detections.length} Detection${log.detections.length > 1 ? 's' : ''}`
+                    ? `${Array.isArray(log.detections) ? log.detections.length : 0} Detection${Array.isArray(log.detections) && log.detections.length > 1 ? 's' : ''}`
                     : 'No Threats'}
                 </span>
                 <span className={`flex items-center space-x-1 text-xs ${
@@ -248,6 +310,17 @@ const HistoryPage = () => {
                 </span>
               </div>
             </div>
+            {/* Small annotated image thumbnail on card right */}
+            {log.annotated_path && (
+              <div className="ml-4 w-20 h-20 rounded overflow-hidden border border-cyan-500/20 hidden sm:block bg-black/10">
+                <img
+                  src={`http://localhost:5000/detect_download?path=${encodeURIComponent(log.annotated_path)}`}
+                  alt="annotated"
+                  className="w-full h-full object-contain"
+                  onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                />
+              </div>
+            )}
           </div>
 
           <button
@@ -279,9 +352,10 @@ const HistoryPage = () => {
             }`}>
               Detection Details
             </h4>
-            {log.detections && log.detections.length > 0 && !log.detections.includes('no_threats') ? (
+            {displayNames.length > 0 ? (
               <div className="space-y-2">
-                {log.detections.filter(d => d !== 'no_threats').map((detection, idx) => (
+                {/* Prefer human-readable labels if provided */}
+                {displayNames.map((labelOrDet, idx) => (
                   <div
                     key={idx}
                     className={`p-3 rounded-lg flex items-center justify-between ${
@@ -289,15 +363,30 @@ const HistoryPage = () => {
                     }`}
                   >
                     <span className={`font-medium ${theme === 'dark' ? 'text-cyan-200' : 'text-slate-700'}`}>
-                      {detection.replace(/_/g, ' ').replace(/object class/gi, 'Object Class')}
+                      {labelOrDet}
                     </span>
-                    {log.confidence_scores && log.confidence_scores[idx] !== undefined && (
+                    {log.confidence_scores && Number.isFinite(log.confidence_scores[idx]) && (
                       <span className={`text-sm ${theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>
                         Confidence: {(log.confidence_scores[idx] * 100).toFixed(1)}%
                       </span>
                     )}
                   </div>
                 ))}
+
+                {/* Annotated detection image preview */}
+                {log.annotated_path && (
+                  <div className={`mt-4 pt-4 border-t ${theme === 'dark' ? 'border-cyan-500/20' : 'border-slate-200'}`}>
+                    <h5 className={`text-sm font-semibold mb-2 ${theme === 'dark' ? 'text-cyan-200' : 'text-slate-700'}`}>Annotated Image</h5>
+                    <div className="w-full rounded-lg overflow-hidden border border-cyan-500/20 h-64 flex items-center justify-center bg-black/10">
+                      <img
+                        src={`http://localhost:5000/detect_download?path=${encodeURIComponent(log.annotated_path)}`}
+                        alt="annotated"
+                        className="max-h-64 w-auto object-contain"
+                        onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <p className={`text-sm ${theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>
@@ -316,6 +405,12 @@ const HistoryPage = () => {
   return (
     <div className={`min-h-screen ${theme === 'dark' ? 'bg-deepSea-900' : 'bg-gray-50'}`}>
       <div className="container mx-auto px-6 py-8">
+        {/* Back to Dashboard */}
+        <div className="mb-4">
+          <button className="btn-secondary" onClick={() => navigate('/dashboard')}>
+            Back to Home
+          </button>
+        </div>
         {/* Header */}
         <motion.div
           initial={{ opacity: 0, y: -20 }}

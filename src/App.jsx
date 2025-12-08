@@ -12,7 +12,6 @@ import LogsPage from './pages/LogsPage';
 import DockerPage from './pages/DockerPage';
 import ImageEnhancementPage from './pages/ImageEnhancementPage';
 import UpdateProfilePage from './pages/UpdateProfilePage';
-import ChangePasswordPage from './pages/ChangePasswordPage';
 import HistoryPage from './pages/HistoryPage';
 
 // React Query client
@@ -41,7 +40,6 @@ function App() {
               <Route path="/logs" element={<LogsPage />} />
               <Route path="/docker" element={<DockerPage />} />
               <Route path="/profile" element={<UpdateProfilePage />} />
-              <Route path="/change-password" element={<ChangePasswordPage />} />
               <Route path="/history" element={<HistoryPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>

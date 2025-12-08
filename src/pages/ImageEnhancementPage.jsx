@@ -76,7 +76,7 @@ const ImageEnhancementPage = () => {
       setStepStatus('3', 'active');
 
       if (isVideo) {
-        const base = process.env.VITE_API_BASE || 'http://127.0.0.1:5000';
+        const base = process.env.REACT_APP_API_BASE || 'http://127.0.0.1:5000';
         setResult({
           isVideo: true,
           originalVideo: selectedImage,
@@ -279,12 +279,10 @@ const ImageEnhancementPage = () => {
                   </div>
                   <span className={`font-medium ${
                     step.status === 'active'
-                      ? 'text-cyan-300'
+                      ? (theme === 'dark' ? 'text-cyan-200' : 'text-cyan-700')
                       : step.status === 'completed'
-                        ? 'text-green-300'
-                        : theme === 'dark'
-                          ? 'text-slate-400'
-                          : 'text-slate-600'
+                        ? (theme === 'dark' ? 'text-green-300' : 'text-green-800')
+                        : (theme === 'dark' ? 'text-slate-400' : 'text-slate-600')
                   }`}>
                     {step.name}
                   </span>
@@ -308,20 +306,23 @@ const ImageEnhancementPage = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      navigate('/chatbot', {
-                        state: {
-                          source: 'enhancement',
-                          isVideo: result.isVideo,
-                          original: result.isVideo ? result.originalVideo : result.originalImage,
+                      const resultData = {
+                        source: 'enhancement',
+                        isVideo: result.isVideo,
+                        original: result.isVideo ? result.originalVideo : result.originalImage,
+                        enhanced: result.isVideo ? result.enhancedVideo : result.enhancedImage,
+                        annotated: result.annotatedImage,
+                        metrics: result.metrics,
+                        paths: {
                           enhanced: result.isVideo ? result.enhancedVideo : result.enhancedImage,
                           annotated: result.annotatedImage,
-                          metrics: result.metrics,
                         }
-                      });
+                      };
+                      navigate('/chatbot', { state: { resultData } });
                     }}
                     className="btn-secondary text-sm py-2 px-3"
                   >
-                    Open Chat
+                    Open Chat About This Result
                   </button>
                   <a
                   href={result.isVideo ? result.enhancedVideo : result.enhancedImage}
@@ -345,9 +346,9 @@ const ImageEnhancementPage = () => {
                     <p className={`text-sm mb-3 text-center ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'}`}>Original</p>
                     <div className="w-full rounded-lg overflow-hidden border border-cyan-500/20 h-80 flex items-center justify-center">
                       {result.isVideo ? (
-                        <video src={result.originalVideo} autoPlay muted loop playsInline className="w-full h-full object-cover" />
+                        <video src={result.originalVideo} autoPlay muted loop playsInline className="w-full h-full object-contain bg-black" />
                       ) : (
-                        <img src={result.originalImage} alt="Original" className="w-full h-full object-cover" />
+                        <img src={result.originalImage} alt="Original" className="w-full h-full object-contain bg-black" />
                       )}
                     </div>
                   </div>
@@ -356,9 +357,9 @@ const ImageEnhancementPage = () => {
                     <p className={`text-sm mb-3 text-center ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'}`}>Enhanced</p>
                     <div className="w-full rounded-lg overflow-hidden border border-cyan-500/20 h-80 flex items-center justify-center">
                       {result.isVideo ? (
-                        <video src={result.enhancedVideo} autoPlay muted loop playsInline className="w-full h-full object-cover" />
+                        <video src={result.enhancedVideo} autoPlay muted loop playsInline className="w-full h-full object-contain bg-black" />
                       ) : (
-                        <img src={result.enhancedImage} alt="Enhanced" className="w-full h-full object-cover" />
+                         <img src={result.enhancedImage} alt="Enhanced" className="w-full h-full object-contain bg-black" />
                       )}
                     </div>
                   </div>
@@ -367,7 +368,7 @@ const ImageEnhancementPage = () => {
                     <div className="flex-1 flex flex-col items-center">
                       <p className={`text-sm mb-3 text-center ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'}`}>Threat Detection</p>
                       <div className="w-full rounded-lg overflow-hidden border border-cyan-500/20 h-80 flex items-center justify-center">
-                        <img src={result.annotatedImage} alt="Detection" className="w-full h-full object-cover" />
+                        <img src={result.annotatedImage} alt="Detection" className="w-full h-full object-contain bg-black" />
                       </div>
                     </div>
                   )}
