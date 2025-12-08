@@ -3,6 +3,12 @@ import axios from 'axios';
 const API_BASE = process.env.REACT_APP_API_URL || 'http://127.0.0.1:5000';
 
 export async function enhanceDetectImage(formData) {
+  // Add username from localStorage if not already present
+  const user = JSON.parse(localStorage.getItem('user') || '{}');
+  if (user.username && !formData.has('username')) {
+    formData.append('username', user.username);
+  }
+  
   const res = await fetch('http://127.0.0.1:5000/enhance_detect', {
     method: 'POST',
     body: formData,
@@ -12,6 +18,12 @@ export async function enhanceDetectImage(formData) {
 }
 
 export async function enhanceDetectVideo(formData) {
+  // Add username from localStorage if not already present
+  const user = JSON.parse(localStorage.getItem('user') || '{}');
+  if (user.username && !formData.has('username')) {
+    formData.append('username', user.username);
+  }
+  
   const res = await fetch('http://127.0.0.1:5000/enhance_detect_video', {
     method: 'POST',
     body: formData,
@@ -21,6 +33,12 @@ export async function enhanceDetectVideo(formData) {
 }
 
 export async function enhanceImageOnly(formData) {
+  // Add username from localStorage if not already present
+  const user = JSON.parse(localStorage.getItem('user') || '{}');
+  if (user.username && !formData.has('username')) {
+    formData.append('username', user.username);
+  }
+  
   const res = await fetch('http://127.0.0.1:5000/enhance', {
     method: 'POST',
     body: formData,
@@ -32,6 +50,12 @@ export async function enhanceImageOnly(formData) {
 export async function enhanceImage(file) {
   const formData = new FormData();
   formData.append('image', file);
+  
+  // Add username from localStorage
+  const user = JSON.parse(localStorage.getItem('user') || '{}');
+  if (user.username) {
+    formData.append('username', user.username);
+  }
 
   // Flask app exposes /enhance (no /api prefix)
   const url = `${API_BASE}/enhance`;
@@ -46,6 +70,12 @@ export async function enhanceImage(file) {
 export async function enhanceVideo(file) {
   const formData = new FormData();
   formData.append('video', file);
+  
+  // Add username from localStorage
+  const user = JSON.parse(localStorage.getItem('user') || '{}');
+  if (user.username) {
+    formData.append('username', user.username);
+  }
 
   const url = `${API_BASE}/enhance_video`;
   const response = await axios.post(url, formData, {
