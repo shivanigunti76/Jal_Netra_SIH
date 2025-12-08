@@ -1,0 +1,3 @@
+Jal Netra tracks image quality with PSNR, SSIM, and UIQM. PSNR (Peak Signal‑to‑Noise Ratio) quantifies reconstruction fidelity by comparing the enhanced image to the input; higher values indicate lower error. SSIM (Structural Similarity) measures luminance, contrast, and structure preservation, providing a perceptual assessment of the enhancement.
+
+UIQM (Underwater Image Quality Measure) complements these metrics for underwater scenes, balancing colorfulness, sharpness, and contrast. Together, these measures ensure enhancements improve visibility without introducing artifacts and help operators trust the outputs.

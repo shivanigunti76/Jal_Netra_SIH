@@ -13,6 +13,9 @@ from werkzeug.utils import secure_filename
 import imageio
 import struct
 import sys
+import subprocess
+
+import chromadb
 
 # Add yolov5 directory to Python path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), 'threat/yolov5')))
@@ -24,6 +27,27 @@ if _MODELS_DIR not in sys.path:
 # App
 app = Flask(__name__, static_folder="outputs")
 CORS(app, resources={r"/*": {"origins": ["http://localhost:3000", "http://127.0.0.1:3000"]}})
+# Simple health check endpoint
+@app.route('/health')
+def health():
+    return {"status": "ok"}
+
+# ======== RAG Setup (ChromaDB) ========
+RAG_BASE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rag-chatbot')
+RAG_DB = os.path.join(RAG_BASE, 'chroma_db')
+RAG_COLLECTION = 'jalnetra_docs'
+
+def get_chroma_client():
+    os.makedirs(RAG_DB, exist_ok=True)
+    # Use new PersistentClient to avoid deprecated Settings usage
+    return chromadb.PersistentClient(path=RAG_DB)
+
+def get_collection(client):
+    try:
+        return client.get_collection(RAG_COLLECTION)
+    except Exception:
+        # If missing, create empty collection
+        return client.create_collection(RAG_COLLECTION)
 
 # ========= 1. LOAD MODEL ONCE ==========
 channels = 3
@@ -319,6 +343,24 @@ def enhance_then_detect_image():
     file = request.files["image"]
     img = Image.open(file.stream).convert("RGB")
 
+    # --- Automatic preprocessing for robustness (AWB + red compensation) ---
+    try:
+        bgr = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
+        # Gray-world auto white balance
+        _img = bgr.astype(np.float32)
+        mB, mG, mR = _img[...,0].mean(), _img[...,1].mean(), _img[...,2].mean()
+        mGray = (mB + mG + mR) / 3.0
+        sB = mGray / (mB + 1e-6)
+        sG = mGray / (mG + 1e-6)
+        sR = mGray / (mR + 1e-6)
+        _img[...,0] *= sB; _img[...,1] *= sG; _img[...,2] *= sR
+        _img = np.clip(_img, 0, 255).astype(np.uint8)
+        # Red-channel compensation for underwater red loss
+        _img[...,2] = np.clip(_img[...,2].astype(np.float32) * 1.15, 0, 255).astype(np.uint8)
+        img = Image.fromarray(cv2.cvtColor(_img, cv2.COLOR_BGR2RGB))
+    except Exception:
+        pass
+
     # Enhance via Raune
     in_tensor = transform(img).unsqueeze(0)
     with torch.no_grad():
@@ -342,6 +384,26 @@ def enhance_then_detect_image():
             sys.path.append(yolo_root)
         from detect import run as yolo_run
         weights_local = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'threat', 'weights', 'best.pt')
+        # Estimate haze to adapt thresholds
+        def _estimate_haze_bgr(img_bgr):
+            mn = np.min(img_bgr, axis=2)
+            dc_mean = float(mn.mean()) / 255.0
+            gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+            contrast = float(gray.std()) / 255.0
+            return dc_mean * (1.0 - contrast)
+        haze_score = 0.2
+        try:
+            haze_score = _estimate_haze_bgr(cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR))
+        except Exception:
+            pass
+        conf_thres = 0.25
+        iou_thres = 0.45
+        if haze_score > 0.3:
+            conf_thres = 0.2
+        if haze_score > 0.5:
+            conf_thres = 0.15
+        if haze_score < 0.15:
+            iou_thres = 0.5
         # Execute detection on the ENHANCED image only
         # Route results to a deterministic folder for easy lookup
         runs_dir = os.path.join(backend_dir, 'threat', 'yolov5', 'runs', 'detect')
@@ -349,12 +411,13 @@ def enhance_then_detect_image():
         yolo_run(
             weights=weights_local,
             source=temp_enh_path,
-            conf_thres=0.25,
-            iou_thres=0.45,
+            conf_thres=conf_thres,
+            iou_thres=iou_thres,
             project=runs_dir,
             name=exp_name,
             exist_ok=True,
             nosave=False,
+            save_txt=True,
         )
     except Exception as e:
         return jsonify({"error": f"YOLOv5 local detection failed: {e}"}), 500
@@ -892,6 +955,64 @@ def detect_download():
         return send_file(abs_path, as_attachment=False)
     except Exception as e:
         return jsonify({"error": f"Failed to serve file: {e}"}), 500
+
+# ========= RAG Chat Endpoint =========
+@app.route('/chat', methods=['POST'])
+def chat():
+    data = request.get_json(silent=True) or {}
+    question = str(data.get('question', '')).strip()
+    if not question:
+        return jsonify({"answer": "I can only answer questions related to the Jal Netra underwater enhancement project."})
+
+    # Strict domain guard: reject unrelated queries quickly
+    allowed_keywords = ['jal netra', 'underwater', 'enhancement', 'raune', 'yolo', 'threat', 'detection', 'psnr', 'ssim', 'uiqm', 'console', 'pipeline']
+    if not any(k in question.lower() for k in allowed_keywords):
+        return jsonify({"answer": "I can only answer questions related to the Jal Netra underwater enhancement project."})
+
+    client = get_chroma_client()
+    collection = get_collection(client)
+    try:
+        res = collection.query(query_texts=[question], n_results=4)
+        contexts = res.get('documents', [[]])[0]
+    except Exception:
+        contexts = []
+
+    system_instruction = (
+        """
+        You are JalNetraBot.
+        Answer ONLY questions about the Jal Netra underwater enhancement project.
+        Ignore everything unrelated.
+        """.strip()
+    )
+
+    context_block = "\n\n".join(contexts) if contexts else "No specific context; rely on known Jal Netra components (RauneNet enhancement, YOLOv5 detection, preprocessing: AWB + red compensation, metrics: PSNR/SSIM/UIQM, endpoints: /enhance_detect, /enhance_detect_video)."
+    prompt = f"System:\n{system_instruction}\n\nContext:\n{context_block}\n\nUser Question:\n{question}\n\nAnswer concisely:"
+
+    # Call Ollama locally: `ollama run qwen2.5:7b`
+    try:
+        proc = subprocess.run(
+            ["ollama", "run", "qwen2.5:7b"],
+            input=prompt.encode('utf-8'),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=60
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.decode('utf-8', errors='ignore'))
+        answer = proc.stdout.decode('utf-8', errors='ignore').strip()
+    except Exception:
+        # Fallback message if Ollama not available
+        answer = "I can only answer questions related to the Jal Netra underwater enhancement project."
+
+    # Secondary guard: if model drifted off-topic, enforce constraint
+    guard_phrase = "I can only answer questions related to the Jal Netra underwater enhancement project."
+    if any(x in answer.lower() for x in ["unrelated", "cannot answer", "outside scope"]):
+        return jsonify({"answer": guard_phrase})
+    # If contexts empty and question looks unrelated, guard
+    if not contexts and not any(k in question.lower() for k in allowed_keywords):
+        return jsonify({"answer": guard_phrase})
+
+    return jsonify({"answer": answer})
 
 @app.route("/process_video", methods=["POST"])
 def process_video():

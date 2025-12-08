@@ -1,0 +1,3 @@
+The Jal Netra architecture flows from a React frontend to a Flask backend, then through enhancement and detection stages to outputs and metrics. The UI uploads images or videos, invokes backend endpoints, and presents enhanced and annotated results. The backend manages preprocessing, model inference (RauneNet for enhancement), and threat detection (YOLOv5), storing files under an outputs directory.
+
+A local RAG chatbot supplements operator guidance: documents under project_docs are embedded into ChromaDB, queried during chat, and sent to Qwen via Ollama with a strict system instruction to stay on Jal Netra. Final artifacts include enhanced images/videos, YOLO annotations, and quality metrics for analysis.

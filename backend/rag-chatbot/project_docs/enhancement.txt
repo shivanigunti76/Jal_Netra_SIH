@@ -1,0 +1,3 @@
+RauneNet powers Jal Netra’s underwater image enhancement. The pipeline begins with automatic preprocessing to stabilize color and contrast in challenging water conditions: gray‑world auto white balance balances the channels, and red‑channel compensation counteracts wavelength absorption underwater. After preprocessing, RauneNet (a residual attention network) restores detail and improves visibility while keeping natural colors.
+
+Haze removal is handled implicitly through learned priors and contrast recovery, guided by underwater degradations. The model outputs are normalized and saved to the outputs store for downstream tasks, enabling clearer frames for threat detection and operator review.

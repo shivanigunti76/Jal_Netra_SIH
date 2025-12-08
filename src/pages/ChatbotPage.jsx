@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Send, Bot, User, Fish, Anchor } from 'lucide-react';
 import Navigation from '../components/Navigation';
@@ -26,15 +26,12 @@ const ChatbotPage = () => {
     scrollToBottom();
   }, [messages]);
 
-  // Mock responses
-  const mockResponses = [
-    "Based on the current underwater conditions, I recommend adjusting the image enhancement parameters to account for low visibility.",
-    "Threat analysis shows a 94% probability of submarine presence in the northeast quadrant. Recommend increased surveillance.",
-    "Image quality metrics suggest optimal processing settings: Gamma 1.2, Contrast +15%, Noise reduction: Medium.",
-    "Mission parameters updated. Estimated completion time: 2.5 hours. Weather conditions: Favorable for underwater operations.",
-    "Analyzing historical data shows similar patterns detected in previous maritime security operations. Correlation: 87%.",
-    "System diagnostics complete. All AI modules functioning optimally. Processing speed: 1.8s average.",
-  ];
+  // Stable random seeds to avoid re-render blinking
+  const particleSeeds = useMemo(() => Array.from({ length: 10 }, () => ({
+    x: Math.random() * window.innerWidth,
+    y: window.innerHeight + 10,
+    tx: Math.random() * window.innerWidth,
+  })), []);
 
   const handleSendMessage = async (e) => {
     e.preventDefault();
@@ -51,32 +48,46 @@ const ChatbotPage = () => {
     setInputValue('');
     setIsTyping(true);
 
-    // Simulate bot response delay
-    setTimeout(() => {
+    // Call backend RAG endpoint
+    try {
+      const res = await fetch('http://localhost:5000/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: userMessage.text })
+      });
+      const data = await res.json();
       const botMessage = {
         id: (Date.now() + 1).toString(),
-        text: mockResponses[Math.floor(Math.random() * mockResponses.length)],
+        text: data?.answer || 'I can only answer questions related to the Jal Netra underwater enhancement project.',
         sender: 'bot',
         timestamp: new Date()
       };
-      
       setMessages(prev => [...prev, botMessage]);
+    } catch (err) {
+      const botMessage = {
+        id: (Date.now() + 1).toString(),
+        text: 'I can only answer questions related to the Jal Netra underwater enhancement project.',
+        sender: 'bot',
+        timestamp: new Date()
+      };
+      setMessages(prev => [...prev, botMessage]);
+    } finally {
       setIsTyping(false);
-    }, 1500 + Math.random() * 1000);
+    }
   };
 
   // Background particle component
-  const FloatingParticle = ({ delay = 0 }) => (
+  const FloatingParticle = ({ delay = 0, seed }) => (
     <motion.div
       className="absolute w-1 h-1 bg-cyan-400/20 rounded-full"
       initial={{ 
-        x: Math.random() * window.innerWidth,
-        y: window.innerHeight + 10,
+        x: seed.x,
+        y: seed.y,
         opacity: 0 
       }}
       animate={{
         y: -10,
-        x: Math.random() * window.innerWidth,
+        x: seed.tx,
         opacity: [0, 1, 0]
       }}
       transition={{
@@ -194,8 +205,8 @@ const ChatbotPage = () => {
       {/* Background Effects */}
       <div className="absolute inset-0">
         {/* Floating Particles */}
-        {[...Array(10)].map((_, i) => (
-          <FloatingParticle key={i} delay={i * 1} />
+        {particleSeeds.map((seed, i) => (
+          <FloatingParticle key={i} delay={i * 1} seed={seed} />
         ))}
         
         {/* Floating decorative elements */}
@@ -298,7 +309,7 @@ const ChatbotPage = () => {
           <div className="flex-1 overflow-y-auto p-4 space-y-6 custom-scrollbar">
             <AnimatePresence>
               {messages.map((message, index) => (
-                <MessageBubble key={message.id} message={message} index={0} />
+                <MessageBubble key={message.id} message={message} index={index} />
               ))}
               
               {isTyping && <TypingIndicator />}
@@ -333,6 +344,15 @@ const ChatbotPage = () => {
                 whileTap={inputValue.trim() && !isTyping ? { scale: 0.95 } : {}}
               >
                 <Send size={18} />
+              </motion.button>
+              <motion.button
+                type="button"
+                className="btn-secondary px-4 py-3"
+                onClick={() => { setMessages([]); setIsTyping(false); setTimeout(() => scrollToBottom(), 0); }}
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.98 }}
+              >
+                Clear Chat
               </motion.button>
             </form>
           </motion.div>
