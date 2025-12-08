@@ -10,10 +10,14 @@ import base64
 import numpy as np
 import cv2
 from werkzeug.utils import secure_filename
+from werkzeug.security import check_password_hash, generate_password_hash
 import imageio
 import struct
 import sys
 import subprocess
+from datetime import datetime
+
+from pymongo import MongoClient, errors
 
 import chromadb
 
@@ -26,11 +30,150 @@ if _MODELS_DIR not in sys.path:
 
 # App
 app = Flask(__name__, static_folder="outputs")
-CORS(app, resources={r"/*": {"origins": ["http://localhost:3000", "http://127.0.0.1:3000"]}})
+CORS(
+    app,
+    origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
+    supports_credentials=True,
+)
 # Simple health check endpoint
 @app.route('/health')
 def health():
     return {"status": "ok"}
+
+# ======== Auth (MongoDB) ========
+MONGO_URI = os.getenv(
+    "MONGO_URI",
+    "mongodb+srv://snackoverflow8_db_user:V8RmwAvvdFMxy4ig@cluster0.0jiithd.mongodb.net/?appName=Cluster0",
+)
+mongo_client = None
+users_collection = None
+try:
+    print("[auth] Connecting to MongoDB...")
+    mongo_client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000)
+    mongo_client.server_info()
+    db = mongo_client["snackover"]
+    users_collection = db["users"]
+    users_collection.create_index("username", unique=True)
+    users_collection.create_index("email", unique=True)
+    print("[auth] MongoDB connected successfully!")
+except errors.PyMongoError as exc:
+    print(f"[auth] Failed to initialize MongoDB: {exc}")
+except Exception as exc:
+    print(f"[auth] Unexpected error initializing MongoDB: {exc}")
+
+def _users_ready():
+    return users_collection is not None
+
+def _bad_request(message):
+    return jsonify({"message": message}), 400
+
+@app.route("/signup", methods=["POST"])
+def signup():
+    if not _users_ready():
+        return jsonify({"message": "User service unavailable"}), 503
+    data = request.get_json(silent=True) or {}
+    username = (data.get("username") or "").strip()
+    email = (data.get("email") or "").strip().lower()
+    password = data.get("password") or ""
+    if not username or not email or not password:
+        return _bad_request("Username, email, and password are required")
+    if users_collection.find_one({"username": username}):
+        return jsonify({"message": "Username already taken"}), 409
+    if users_collection.find_one({"email": email}):
+        return jsonify({"message": "Email already registered"}), 409
+    hashed = generate_password_hash(password)
+    doc = {
+        "username": username,
+        "email": email,
+        "password": hashed,
+        "created_at": datetime.utcnow(),
+    }
+    try:
+        users_collection.insert_one(doc)
+    except errors.PyMongoError as exc:
+        return jsonify({"message": f"Failed to create user: {exc}"}), 500
+    return jsonify({"message": "Signup successful"}), 201
+
+@app.route("/login", methods=["POST"])
+def login():
+    if not _users_ready():
+        return jsonify({"message": "User service unavailable"}), 503
+    data = request.get_json(silent=True) or {}
+    username = (data.get("username") or "").strip()
+    password = data.get("password") or ""
+    if not username or not password:
+        return _bad_request("Username and password are required")
+    user = users_collection.find_one({"username": username})
+    if not user:
+        return jsonify({"message": "User not found. Please sign up."}), 404
+    if not check_password_hash(user.get("password", ""), password):
+        return jsonify({"message": "Invalid credentials"}), 401
+    return jsonify({
+        "message": "Login successful",
+        "user": {"username": user["username"], "email": user.get("email")},
+    })
+
+@app.route("/profile/<username>", methods=["GET"])
+def get_profile(username):
+    if not _users_ready():
+        return jsonify({"message": "User service unavailable"}), 503
+    user = users_collection.find_one({"username": username})
+    if not user:
+        return jsonify({"message": "User not found"}), 404
+    return jsonify({
+        "username": user["username"],
+        "email": user.get("email", ""),
+    })
+
+@app.route("/profile/<username>", methods=["PUT"])
+def update_profile(username):
+    if not _users_ready():
+        return jsonify({"message": "User service unavailable"}), 503
+    data = request.get_json(silent=True) or {}
+    new_email = (data.get("email") or "").strip().lower()
+    if not new_email:
+        return _bad_request("Email is required")
+    user = users_collection.find_one({"username": username})
+    if not user:
+        return jsonify({"message": "User not found"}), 404
+    existing = users_collection.find_one({"email": new_email, "username": {"$ne": username}})
+    if existing:
+        return jsonify({"message": "Email already in use"}), 409
+    try:
+        users_collection.update_one(
+            {"username": username},
+            {"$set": {"email": new_email}}
+        )
+    except errors.PyMongoError as exc:
+        return jsonify({"message": f"Failed to update profile: {exc}"}), 500
+    return jsonify({"message": "Profile updated successfully"})
+
+@app.route("/change-password", methods=["POST"])
+def change_password():
+    if not _users_ready():
+        return jsonify({"message": "User service unavailable"}), 503
+    data = request.get_json(silent=True) or {}
+    username = (data.get("username") or "").strip()
+    old_password = data.get("oldPassword") or ""
+    new_password = data.get("newPassword") or ""
+    if not username or not old_password or not new_password:
+        return _bad_request("Username, old password, and new password are required")
+    user = users_collection.find_one({"username": username})
+    if not user:
+        return jsonify({"message": "User not found"}), 404
+    if not check_password_hash(user.get("password", ""), old_password):
+        return jsonify({"message": "Old password is incorrect"}), 401
+    hashed = generate_password_hash(new_password)
+    try:
+        users_collection.update_one(
+            {"username": username},
+            {"$set": {"password": hashed}}
+        )
+    except errors.PyMongoError as exc:
+        return jsonify({"message": f"Failed to change password: {exc}"}), 500
+    return jsonify({"message": "Password changed successfully"})
 
 # ======== RAG Setup (ChromaDB) ========
 RAG_BASE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rag-chatbot')
@@ -577,6 +720,101 @@ def enhance_video():
         ffmpeg_params=["-pix_fmt", "yuv420p", "-movflags", "+faststart"],
     )
 
+    # Enhance frames and write output
+    psnr_vals, ssim_vals, uqi_vals = [], [], []
+
+    def _tensor_from_pil(pil_img):
+        import torch as _torch
+        t = transform(pil_img).unsqueeze(0).squeeze(0)
+        t = (t * 0.5) + 0.5
+        return t.clamp(0, 1)
+
+    def _psnr(a, b, max_val=1.0):
+        import torch as _torch
+        mse = _torch.mean((a - b) ** 2)
+        if mse.item() == 0:
+            return 100.0
+        return (20 * _torch.log10(_torch.tensor(max_val)) - 10 * _torch.log10(mse)).item()
+
+    def _ssim(a, b):
+        import torch as _torch
+        C1 = 0.01 ** 2
+        C2 = 0.03 ** 2
+        vals = []
+        for c in range(a.shape[0]):
+            ax = a[c]; bx = b[c]
+            mu_x = _torch.mean(ax); mu_y = _torch.mean(bx)
+            sigma_x = _torch.var(ax); sigma_y = _torch.var(bx)
+            sigma_xy = _torch.mean((ax - mu_x) * (bx - mu_y))
+            num = (2 * mu_x * mu_y + C1) * (2 * sigma_xy + C2)
+            den = (mu_x ** 2 + mu_y ** 2 + C1) * (sigma_x + sigma_y + C2)
+            ssim_c = (num / (den + 1e-12)).clamp(0, 1)
+            vals.append(ssim_c)
+        return _torch.stack(vals).mean().item()
+
+    def _uqi(a, b):
+        import torch as _torch
+        vals = []
+        for c in range(a.shape[0]):
+            ax = a[c].flatten(); bx = b[c].flatten()
+            mu_x = _torch.mean(ax); mu_y = _torch.mean(bx)
+            sigma_x = _torch.var(ax); sigma_y = _torch.var(bx)
+            cov_xy = _torch.mean((ax - mu_x) * (bx - mu_y))
+            num = 4 * mu_x * mu_y * cov_xy
+            den = (mu_x ** 2 + mu_y ** 2) * (sigma_x + sigma_y)
+            uqi_c = (num / (den + 1e-12)).clamp(-1, 1)
+            vals.append(uqi_c)
+        return _torch.stack(vals).mean().item()
+
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            # Convert to RGB and enhance
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            pil_in = Image.fromarray(rgb)
+            in_tensor = transform(pil_in).unsqueeze(0)
+            with torch.no_grad():
+                out_tensor = model(in_tensor)
+            out_t = (out_tensor.squeeze(0) * 0.5 + 0.5).clamp(0, 1)
+            out_img = transforms.ToPILImage()(out_t)
+            out_np = np.array(out_img)
+            if (out_np.shape[1], out_np.shape[0]) != (width, height):
+                out_np = cv2.resize(out_np, (width, height), interpolation=cv2.INTER_CUBIC)
+            # imageio expects RGB
+            writer.append_data(out_np)
+
+            # Metrics vs input
+            in_den = _tensor_from_pil(pil_in)
+            out_den = _tensor_from_pil(out_img)
+            psnr_vals.append(_psnr(out_den, in_den))
+            ssim_vals.append(_ssim(out_den, in_den))
+            uqi_vals.append(_uqi(out_den, in_den))
+    finally:
+        cap.release()
+        try:
+            writer.close()
+        except Exception:
+            pass
+        try:
+            os.remove(src_path)
+        except Exception:
+            pass
+
+    def _avg(xs):
+        return float(sum(xs) / max(len(xs), 1))
+
+    return jsonify({
+        "video_file": out_name,
+        "video_url": f"/download/{out_name}",
+        "metrics": {
+            "psnr": round(_avg(psnr_vals), 3),
+            "ssim": round(_avg(ssim_vals), 3),
+            "uqi": round(_avg(uqi_vals), 3),
+        }
+    })
+
 @app.route("/enhance_detect_video", methods=["POST"])
 def enhance_detect_video():
     """Enhance an uploaded video frame-by-frame and run YOLOv5 on enhanced frames.
@@ -965,7 +1203,11 @@ def chat():
         return jsonify({"answer": "I can only answer questions related to the Jal Netra underwater enhancement project."})
 
     # Strict domain guard: reject unrelated queries quickly
-    allowed_keywords = ['jal netra', 'underwater', 'enhancement', 'raune', 'yolo', 'threat', 'detection', 'psnr', 'ssim', 'uiqm', 'console', 'pipeline']
+    allowed_keywords = [
+        'jal netra', 'underwater', 'enhancement', 'raune', 'yolo', 'threat',
+        'detection', 'psnr', 'ssim', 'uqi', 'uiqm', 'uciqe', 'metrics',
+        'console', 'pipeline', 'quality'
+    ]
     if not any(k in question.lower() for k in allowed_keywords):
         return jsonify({"answer": "I can only answer questions related to the Jal Netra underwater enhancement project."})
 
