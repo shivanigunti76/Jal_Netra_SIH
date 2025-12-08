@@ -3,8 +3,10 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Send, Bot, User, Fish, Anchor } from 'lucide-react';
 import Navigation from '../components/Navigation';
 import { useTheme } from '../contexts/ThemeContext';
+import { useLocation } from 'react-router-dom';
 
 const ChatbotPage = () => {
+  const location = useLocation();
   const { theme } = useTheme();
   const [messages, setMessages] = useState([
     {
@@ -25,6 +27,22 @@ const ChatbotPage = () => {
   useEffect(() => {
     scrollToBottom();
   }, [messages]);
+
+  useEffect(() => {
+    // Load data from navigation state if available
+    if (location.state) {
+      const { analysisResults, enhancedImage } = location.state;
+      if (analysisResults || enhancedImage) {
+        const contextMessage = {
+          id: Date.now().toString(),
+          text: `Context loaded: ${analysisResults ? `Analysis Results: ${analysisResults}` : ''} ${enhancedImage ? `Enhanced Image: ${enhancedImage}` : ''}`,
+          sender: 'bot',
+          timestamp: new Date()
+        };
+        setMessages((prev) => [...prev, contextMessage]);
+      }
+    }
+  }, [location.state]);
 
   // Stable random seeds to avoid re-render blinking
   const particleSeeds = useMemo(() => Array.from({ length: 10 }, () => ({
@@ -333,7 +351,7 @@ const ChatbotPage = () => {
                 className="flex-1 input-underwater"
                 whileFocus={{ 
                   boxShadow: '0 0 25px rgba(34, 211, 238, 0.3)',
-                  borderColor: 'rgba(34, 211, 238, 0.6)' 
+                  borderColor: 'rgba(34, 211, 238, 0.6)'  
                 }}
               />
               <motion.button

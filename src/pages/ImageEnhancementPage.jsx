@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
-import { Upload, Zap, CheckCircle } from 'lucide-react';
+import { Upload, CheckCircle } from 'lucide-react';
 import Navigation from '../components/Navigation';
 import { useTheme } from '../contexts/ThemeContext';
+import { useNavigate } from 'react-router-dom';
 
 const ImageEnhancementPage = () => {
   const { theme } = useTheme();
+  const navigate = useNavigate();
   const [selectedImage, setSelectedImage] = useState(null); // can be image dataURL or video object URL
   const [selectedFile, setSelectedFile] = useState(null);
   const [isVideo, setIsVideo] = useState(false);
@@ -18,56 +20,50 @@ const ImageEnhancementPage = () => {
   ]);
   const [result, setResult] = useState(null);
 
+  const setStepStatus = (id, status) => {
+    setProcessingSteps(prev => prev.map(s => (s.id === id ? { ...s, status } : s)));
+  };
+
   const handleImageUpload = (event) => {
     const file = event.target.files?.[0];
-    if (file) {
-      if (file.type && file.type.startsWith('video')) {
-        const url = URL.createObjectURL(file);
-        setSelectedImage(url);
-        setIsVideo(true);
-      } else {
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          setSelectedImage(e.target?.result);
-        };
-        reader.readAsDataURL(file);
-        setIsVideo(false);
-      }
-      setSelectedFile(file); // Save the actual file for processing
+    if (!file) return;
+
+    if (file.type && file.type.startsWith('video')) {
+      const url = URL.createObjectURL(file);
+      setSelectedImage(url);
+      setIsVideo(true);
+    } else {
+      const reader = new FileReader();
+      reader.onload = (e) => setSelectedImage(e.target?.result);
+      reader.readAsDataURL(file);
+      setIsVideo(false);
     }
+    setSelectedFile(file);
+
+    setProcessingSteps([
+      { id: '1', name: 'Uploaded File', status: 'completed' },
+      { id: '2', name: 'Processing', status: 'pending' },
+      { id: '3', name: 'Enhancement', status: 'pending' },
+      { id: '4', name: 'Completed', status: 'pending' }
+    ]);
   };
 
   const handleEnhancement = async () => {
-    if (!selectedImage) return;
+    if (!selectedFile) return;
 
     setIsProcessing(true);
     setResult(null);
 
-    // Reset steps
-    setProcessingSteps(steps => steps.map(s => ({ ...s, status: 'pending' })));
+    setProcessingSteps([
+      { id: '1', name: 'Uploaded File', status: 'completed' },
+      { id: '2', name: 'Processing', status: 'active' },
+      { id: '3', name: 'Enhancement', status: 'pending' },
+      { id: '4', name: 'Completed', status: 'pending' }
+    ]);
 
-    const stepsOrder = ['1', '2', '3', '4'];
-    for (let i = 0; i < stepsOrder.length; i++) {
-      const stepId = stepsOrder[i];
-
-      setProcessingSteps(prevSteps =>
-        prevSteps.map(step =>
-          step.id === stepId
-            ? { ...step, status: 'active' }
-            : step.status === 'active'
-            ? { ...step, status: 'completed' }
-            : step
-        )
-      );
-
-      // simulate time for each step
-      await new Promise(resolve => setTimeout(resolve, 1200));
-    }
-
-    // Call backend
-    // Enhancement-only page: images -> /enhance, videos -> /enhance_video
-    let enhancedData = null;
     try {
+      let enhancedData = null;
+
       if (isVideo) {
         const { enhanceVideo } = await import('../services/enhancementApi');
         enhancedData = await enhanceVideo(selectedFile);
@@ -75,53 +71,57 @@ const ImageEnhancementPage = () => {
         const { enhanceImage } = await import('../services/enhancementApi');
         enhancedData = await enhanceImage(selectedFile);
       }
-    } catch (e) {
-      console.error('Enhancement failed', e);
-    }
 
-    // Mark all completed
-    setProcessingSteps(prev => prev.map(p => ({ ...p, status: 'completed' })));
+      setStepStatus('2', 'completed');
+      setStepStatus('3', 'active');
 
-    // Set result (fallback to original if enhancement failed)
-    if (isVideo) {
-      const base = process.env.REACT_APP_API_URL || 'http://127.0.0.1:5000';
-      setResult({
-        isVideo: true,
-        originalVideo: selectedImage,
-        enhancedVideo: enhancedData?.video_file ? `${base}${enhancedData.video_file}` : selectedImage,
-        metrics: {
-          ssim: enhancedData?.metrics?.ssim ?? 0.0,
-          uqim: enhancedData?.metrics?.uqi ?? 0.0,
-          psnr: enhancedData?.metrics?.psnr ?? 0.0
-        },
-        filePath: enhancedData?.video_file
-      });
-    } else {
-      setResult({
-        isVideo: false,
-        originalImage: selectedImage,
-        enhancedImage: enhancedData?.image || selectedImage,
-        metrics: {
-          ssim: enhancedData?.metrics?.ssim ?? 0.0,
-          uqim: enhancedData?.metrics?.uqi ?? 0.0,
-          psnr: enhancedData?.metrics?.psnr ?? 0.0
-        },
-        filePath: enhancedData?.file
-      });
-    }
-
-    setIsProcessing(false);
-
-    // Scroll to results section after processing is complete
-    setTimeout(() => {
-      const resultsElement = document.getElementById('enhancement-results');
-      if (resultsElement) {
-        resultsElement.scrollIntoView({ 
-          behavior: 'smooth', 
-          block: 'start' 
+      if (isVideo) {
+        const base = process.env.VITE_API_BASE || 'http://127.0.0.1:5000';
+        setResult({
+          isVideo: true,
+          originalVideo: selectedImage,
+          enhancedVideo: enhancedData?.video_file
+            ? `${base}${enhancedData.video_file}`
+            : selectedImage,
+          metrics: {
+            ssim: enhancedData?.metrics?.ssim ?? 0.0,
+            uqim: enhancedData?.metrics?.uqi ?? 0.0,
+            psnr: enhancedData?.metrics?.psnr ?? 0.0
+          }
+        });
+      } else {
+        const annotatedImg = enhancedData?.annotated_image || null;
+        setResult({
+          isVideo: false,
+          originalImage: selectedImage,
+          enhancedImage: enhancedData?.image || selectedImage,
+          annotatedImage: annotatedImg,
+          metrics: {
+            ssim: enhancedData?.metrics?.ssim ?? 0.0,
+            uqim: enhancedData?.metrics?.uqi ?? 0.0,
+            psnr: enhancedData?.metrics?.psnr ?? 0.0
+          }
         });
       }
-    }, 500);
+
+      setStepStatus('3', 'completed');
+      setStepStatus('4', 'completed');
+
+    } catch (e) {
+      console.error('Enhancement failed', e);
+      setProcessingSteps([
+        { id: '1', name: 'Uploaded File', status: 'completed' },
+        { id: '2', name: 'Processing', status: 'pending' },
+        { id: '3', name: 'Enhancement', status: 'pending' },
+        { id: '4', name: 'Completed', status: 'pending' }
+      ]);
+    } finally {
+      setIsProcessing(false);
+      setTimeout(() => {
+        const el = document.getElementById('enhancement-results');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 200);
+    }
   };
 
   const getStepStatus = (status) => {
@@ -131,14 +131,14 @@ const ImageEnhancementPage = () => {
       case 'active':
         return 'text-cyan-400 border-cyan-400 bg-cyan-400/10';
       default:
-        return theme === 'dark' ? 'text-slate-500 border-slate-600 bg-slate-800/50' : 'text-slate-400 border-slate-300 bg-slate-50';
+        return theme === 'dark'
+          ? 'text-slate-500 border-slate-600 bg-slate-800/50'
+          : 'text-slate-400 border-slate-300 bg-slate-50';
     }
   };
 
   return (
-    <div className={`min-h-screen ${
-      theme === 'dark' ? 'bg-slate-900' : 'bg-gray-50'
-    }`}>
+    <div className={`min-h-screen ${theme === 'dark' ? 'bg-slate-900' : 'bg-gray-50'}`}>
       <Navigation />
       
       <div className="max-w-7xl mx-auto px-4 py-8">
@@ -304,7 +304,26 @@ const ImageEnhancementPage = () => {
             >
               <div className="flex justify-between items-center mb-8">
                 <h2 className={`text-xl font-semibold ${theme === 'dark' ? 'text-cyan-100' : 'text-slate-800'}`}>Analysis Results</h2>
-                <a
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigate('/chatbot', {
+                        state: {
+                          source: 'enhancement',
+                          isVideo: result.isVideo,
+                          original: result.isVideo ? result.originalVideo : result.originalImage,
+                          enhanced: result.isVideo ? result.enhancedVideo : result.enhancedImage,
+                          annotated: result.annotatedImage,
+                          metrics: result.metrics,
+                        }
+                      });
+                    }}
+                    className="btn-secondary text-sm py-2 px-3"
+                  >
+                    Open Chat
+                  </button>
+                  <a
                   href={result.isVideo ? result.enhancedVideo : result.enhancedImage}
                   download={result.isVideo ? 'enhanced-video.mp4' : 'enhanced-image.jpg'}
                   className="flex items-center space-x-2 text-sm text-gray-600 hover:text-gray-800"
@@ -315,7 +334,8 @@ const ImageEnhancementPage = () => {
                     <polyline strokeLinecap="round" strokeLinejoin="round" points="7,10 12,15 17,10" />
                     <line strokeLinecap="round" x1="12" y1="15" x2="12" y2="3" />
                   </svg>
-                </a>
+                  </a>
+                </div>
               </div>
 
               <div className="max-w-screen-xl mx-auto">

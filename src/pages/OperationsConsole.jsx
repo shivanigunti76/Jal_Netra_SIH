@@ -4,9 +4,11 @@ import { useDropzone } from 'react-dropzone';
 import { Upload, CheckCircle, Activity } from 'lucide-react';
 import Navigation from '../components/Navigation';
 import { useTheme } from '../contexts/ThemeContext';
+import { useNavigate } from 'react-router-dom';
 
 const OperationsConsole = () => {
   const { theme } = useTheme();
+  const navigate = useNavigate();
   const [uploadedImage, setUploadedImage] = useState(null);
   const [selectedFile, setSelectedFile] = useState(null);
   const [isVideo, setIsVideo] = useState(false);
@@ -20,21 +22,19 @@ const OperationsConsole = () => {
   ]);
   const [result, setResult] = useState(null);
 
-  // Full pipeline: process -> enhance -> detect (on enhanced)
   const processImage = async () => {
     setIsProcessing(true);
     setResult(null);
-    
-    // Reset steps
+
     setProcessingSteps(steps => 
       steps.map(step => ({ ...step, status: 'pending' }))
     );
 
-    const steps = ['1', '2', '3', '4', '5'];
-    
+    const steps = ['1', '2', '3', '4'];
+
     for (let i = 0; i < steps.length; i++) {
       const stepId = steps[i];
-      
+
       setProcessingSteps(prevSteps =>
         prevSteps.map(step =>
           step.id === stepId
@@ -48,24 +48,26 @@ const OperationsConsole = () => {
       await new Promise(resolve => setTimeout(resolve, 600));
     }
 
-    // Call backend
     try {
       if (!selectedFile) throw new Error('No file selected');
       const base = process.env.REACT_APP_API_URL || 'http://127.0.0.1:5000';
+
       if (isVideo) {
         const { enhanceDetectVideo } = await import('../services/enhancementApi');
         const fd = new FormData();
         fd.append('video', selectedFile);
         const json = await enhanceDetectVideo(fd);
+
         const preview = json.annotated_preview || json.preview || json.annotated_image;
         const videoOut = json.video_out || json.video_url || json.output;
-        // Normalize metrics: backend uses keys { psnr, ssim, uqi }, UI expects { psnr, ssim, uqim }
+
         const rawMetrics = json.metrics || json.metric || json.scores || {};
         const m = {
           psnr: Number(rawMetrics.psnr ?? 0),
           ssim: Number(rawMetrics.ssim ?? 0),
           uqim: Number((rawMetrics.uqim ?? rawMetrics.uqi ?? 0)),
         };
+
         setResult({
           isVideo: true,
           originalImage: uploadedImage,
@@ -78,23 +80,17 @@ const OperationsConsole = () => {
         const fd = new FormData();
         fd.append('image', selectedFile);
         const json = await enhanceDetectImage(fd);
-        // Debug: log backend response keys for verification
-        console.log('enhance_detect response:', Object.keys(json), json);
+
         const enhanced = json.enhanced_image || json.image || json.enhanced_path || json.enhanced;
-        // Prefer base64 `annotated_image`; fall back to path fields if necessary
         let annotated = json.annotated_image || json.detection || json.annotated_path || json.annotated || json.annotated_url;
-        // If an absolute Windows path is returned, do not attempt to render it directly
-        if (annotated && typeof annotated === 'string' && annotated.match(/^([A-Za-z]:\\|\\\\)/)) {
-          // Keep annotated null so UI falls back to enhanced; backend should send base64
-          console.warn('Annotated image is a filesystem path; expecting base64 data URL.');
-          annotated = null;
-        }
+
         const rawMetrics = json.metrics || json.metric || json.scores || {};
         const m = {
           psnr: Number(rawMetrics.psnr ?? 0),
           ssim: Number(rawMetrics.ssim ?? 0),
           uqim: Number((rawMetrics.uqim ?? rawMetrics.uqi ?? 0)),
         };
+
         setResult({
           isVideo: false,
           originalImage: uploadedImage,
@@ -108,17 +104,6 @@ const OperationsConsole = () => {
     }
 
     setIsProcessing(false);
-
-    // Scroll to results section after processing is complete
-    setTimeout(() => {
-      const resultsElement = document.getElementById('results-section');
-      if (resultsElement) {
-        resultsElement.scrollIntoView({ 
-          behavior: 'smooth', 
-          block: 'start' 
-        });
-      }
-    }, 500);
   };
 
   const onDrop = useCallback((acceptedFiles) => {
@@ -145,28 +130,23 @@ const OperationsConsole = () => {
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
-    accept: { 
-      'image/*': [],
-      'video/*': []
-    },
+    accept: { 'image/*': [], 'video/*': [] },
     multiple: false
   });
 
   const getStepStatus = (status) => {
     switch (status) {
-      case 'completed':
-        return 'text-green-400 border-green-400 bg-green-400/10';
-      case 'active':
-        return 'text-cyan-400 border-cyan-400 bg-cyan-400/10';
+      case 'completed': return 'text-green-400 border-green-400 bg-green-400/10';
+      case 'active': return 'text-cyan-400 border-cyan-400 bg-cyan-400/10';
       default:
-        return theme === 'dark' ? 'text-slate-500 border-slate-600 bg-slate-800/50' : 'text-slate-400 border-slate-300 bg-slate-50';
+        return theme === 'dark'
+          ? 'text-slate-500 border-slate-600 bg-slate-800/50'
+          : 'text-slate-400 border-slate-300 bg-slate-50';
     }
   };
 
   return (
-    <div className={`min-h-screen ${
-      theme === 'dark' ? 'bg-slate-900' : 'bg-gray-50'
-    }`}>
+    <div className={`min-h-screen ${theme === 'dark' ? 'bg-slate-900' : 'bg-gray-50'}`}>
       <Navigation />
       
       <div className="max-w-7xl mx-auto px-4 py-8">
@@ -334,7 +314,27 @@ const OperationsConsole = () => {
             >
               <div className="flex justify-between items-center mb-6">
                 <h2 className={`text-xl font-semibold ${theme === 'dark' ? 'text-cyan-100' : 'text-slate-800'}`}>Analysis Results</h2>
-                <a
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      // Pass current result context to Chat page
+                      navigate('/chatbot', {
+                        state: {
+                          source: 'operations',
+                          isVideo: result.isVideo,
+                          original: result.originalImage,
+                          enhanced: result.isVideo ? result.enhancedImage : result.enhancedImage,
+                          annotated: result.isVideo ? result.annotatedPreview : result.annotatedImage,
+                          metrics: result.metrics,
+                        }
+                      });
+                    }}
+                    className="btn-secondary text-sm py-2 px-3"
+                  >
+                    Open Chat
+                  </button>
+                  <a
                   href={(!result.isVideo && result.annotatedImage) ? result.annotatedImage : result.enhancedImage}
                   download={result.isVideo ? 'enhanced-video.mp4' : ((!result.isVideo && result.annotatedImage) ? 'detected-image.jpg' : 'enhanced-image.jpg')}
                   className="flex items-center space-x-2 text-sm text-gray-600 hover:text-gray-800"
@@ -345,7 +345,8 @@ const OperationsConsole = () => {
                     <polyline strokeLinecap="round" strokeLinejoin="round" points="7,10 12,15 17,10" />
                     <line strokeLinecap="round" x1="12" y1="15" x2="12" y2="3" />
                   </svg>
-                </a>
+                  </a>
+                </div>
               </div>
 
               {/* Media Comparison - conditional columns to avoid empty space */}

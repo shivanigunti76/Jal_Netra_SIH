@@ -14,13 +14,12 @@ from werkzeug.security import check_password_hash, generate_password_hash
 import imageio
 import struct
 import sys
-import subprocess
 from datetime import datetime
-
 from pymongo import MongoClient, errors
 
 import chromadb
-
+from datetime import datetime
+from pymongo import MongoClient, errors
 # Add yolov5 directory to Python path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), 'threat/yolov5')))
 # Prioritize local models directory over any site-packages 'models'
@@ -30,33 +29,38 @@ if _MODELS_DIR not in sys.path:
 
 # App
 app = Flask(__name__, static_folder="outputs")
-CORS(
-    app,
-    origins=["http://localhost:3000", "http://127.0.0.1:3000"],
-    methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization"],
-    supports_credentials=True,
-)
-# Simple health check endpoint
-@app.route('/health')
-def health():
-    return {"status": "ok"}
+CORS(app, 
+     origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+     methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+     allow_headers=["Content-Type", "Authorization"],
+     supports_credentials=True)
 
-# ======== Auth (MongoDB) ========
 MONGO_URI = os.getenv(
     "MONGO_URI",
     "mongodb+srv://snackoverflow8_db_user:V8RmwAvvdFMxy4ig@cluster0.0jiithd.mongodb.net/?appName=Cluster0",
 )
 mongo_client = None
 users_collection = None
+detection_logs_collection = None
+enhancement_logs_collection = None
+
 try:
     print("[auth] Connecting to MongoDB...")
     mongo_client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000)
     mongo_client.server_info()
     db = mongo_client["snackover"]
     users_collection = db["users"]
+    detection_logs_collection = db["detection_logs"]
+    enhancement_logs_collection = db["enhancement_logs"]
+    
+    # Create indexes
     users_collection.create_index("username", unique=True)
     users_collection.create_index("email", unique=True)
+    detection_logs_collection.create_index("username")
+    detection_logs_collection.create_index("timestamp")
+    enhancement_logs_collection.create_index("username")
+    enhancement_logs_collection.create_index("timestamp")
+    
     print("[auth] MongoDB connected successfully!")
 except errors.PyMongoError as exc:
     print(f"[auth] Failed to initialize MongoDB: {exc}")
@@ -138,6 +142,7 @@ def update_profile(username):
     user = users_collection.find_one({"username": username})
     if not user:
         return jsonify({"message": "User not found"}), 404
+    # Check if new email is already used by another user
     existing = users_collection.find_one({"email": new_email, "username": {"$ne": username}})
     if existing:
         return jsonify({"message": "Email already in use"}), 409
@@ -175,22 +180,91 @@ def change_password():
         return jsonify({"message": f"Failed to change password: {exc}"}), 500
     return jsonify({"message": "Password changed successfully"})
 
-# ======== RAG Setup (ChromaDB) ========
-RAG_BASE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rag-chatbot')
-RAG_DB = os.path.join(RAG_BASE, 'chroma_db')
-RAG_COLLECTION = 'jalnetra_docs'
-
-def get_chroma_client():
-    os.makedirs(RAG_DB, exist_ok=True)
-    # Use new PersistentClient to avoid deprecated Settings usage
-    return chromadb.PersistentClient(path=RAG_DB)
-
-def get_collection(client):
+# ======== History/Logs Endpoints ========
+@app.route("/history/detection/<username>", methods=["GET"])
+def get_detection_history(username):
+    if not _users_ready():
+        return jsonify({"message": "User service unavailable"}), 503
     try:
-        return client.get_collection(RAG_COLLECTION)
-    except Exception:
-        # If missing, create empty collection
-        return client.create_collection(RAG_COLLECTION)
+        # Get query parameters for pagination
+        limit = int(request.args.get('limit', 50))
+        skip = int(request.args.get('skip', 0))
+        
+        # Fetch detection logs for the user, sorted by most recent
+        logs = list(detection_logs_collection.find(
+            {"username": username}
+        ).sort("timestamp", -1).skip(skip).limit(limit))
+        
+        # Convert ObjectId to string for JSON serialization
+        for log in logs:
+            log['_id'] = str(log['_id'])
+            
+        return jsonify({
+            "username": username,
+            "logs": logs,
+            "count": len(logs)
+        })
+    except Exception as exc:
+        return jsonify({"message": f"Failed to fetch detection history: {exc}"}), 500
+
+@app.route("/history/enhancement/<username>", methods=["GET"])
+def get_enhancement_history(username):
+    if not _users_ready():
+        return jsonify({"message": "User service unavailable"}), 503
+    try:
+        # Get query parameters for pagination
+        limit = int(request.args.get('limit', 50))
+        skip = int(request.args.get('skip', 0))
+        
+        # Fetch ONLY pure enhancement logs (exclude detection operations)
+        # Only show: image_enhancement, video_enhancement
+        # Exclude: enhance_then_detect, enhance_detect_video, enhance_detect, enhance_video (old naming)
+        logs = list(enhancement_logs_collection.find({
+            "username": username,
+            "operation_type": {"$in": ["image_enhancement", "video_enhancement"]}
+        }).sort("timestamp", -1).skip(skip).limit(limit))
+        
+        # Convert ObjectId to string for JSON serialization
+        for log in logs:
+            log['_id'] = str(log['_id'])
+            
+        return jsonify({
+            "username": username,
+            "logs": logs,
+            "count": len(logs)
+        })
+    except Exception as exc:
+        return jsonify({"message": f"Failed to fetch enhancement history: {exc}"}), 500
+
+# Helper function to log detection activity
+def log_detection(username, image_name, detections, confidence_scores):
+    if detection_logs_collection is None:
+        return
+    try:
+        detection_logs_collection.insert_one({
+            "username": username,
+            "image_name": image_name,
+            "detections": detections,
+            "confidence_scores": confidence_scores,
+            "timestamp": datetime.utcnow()
+        })
+    except Exception as exc:
+        print(f"Failed to log detection: {exc}")
+
+# Helper function to log enhancement activity
+def log_enhancement(username, image_name, operation_type, metrics=None):
+    if enhancement_logs_collection is None:
+        return
+    try:
+        enhancement_logs_collection.insert_one({
+            "username": username,
+            "image_name": image_name,
+            "operation_type": operation_type,
+            "metrics": metrics or {},
+            "timestamp": datetime.utcnow()
+        })
+    except Exception as exc:
+        print(f"Failed to log enhancement: {exc}")
 
 # ========= 1. LOAD MODEL ONCE ==========
 channels = 3
@@ -356,6 +430,7 @@ def enhance_image():
 
     file = request.files["image"]
     filename = secure_filename(file.filename) if file.filename else "unknown"
+    username = request.form.get("username", "anonymous")  # Get username from form data
     
     # Save uploaded file temporarily for processing
     temp_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "temp")
@@ -469,6 +544,14 @@ def enhance_image():
     except Exception as e:
         print(f"Failed to save enhanced image to {file_path}: {e}")
 
+    # Log enhancement activity
+    log_enhancement(
+        username=username,
+        image_name=filename,
+        operation_type="image_enhancement",
+        metrics={"psnr": round(psnr_val, 3), "ssim": round(ssim_val, 3), "uqi": round(uqi_val, 3)}
+    )
+
     return jsonify({
         "image": f"data:image/png;base64,{b64_image}",
         "metrics": {"psnr": round(psnr_val, 3), "ssim": round(ssim_val, 3), "uqi": round(uqi_val, 3)},
@@ -484,25 +567,9 @@ def enhance_then_detect_image():
     # Use local YOLOv5 detect.py; no detector object required
 
     file = request.files["image"]
+    filename = secure_filename(file.filename) if file.filename else "unknown"
+    username = request.form.get("username", "anonymous")  # Get username from form data
     img = Image.open(file.stream).convert("RGB")
-
-    # --- Automatic preprocessing for robustness (AWB + red compensation) ---
-    try:
-        bgr = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
-        # Gray-world auto white balance
-        _img = bgr.astype(np.float32)
-        mB, mG, mR = _img[...,0].mean(), _img[...,1].mean(), _img[...,2].mean()
-        mGray = (mB + mG + mR) / 3.0
-        sB = mGray / (mB + 1e-6)
-        sG = mGray / (mG + 1e-6)
-        sR = mGray / (mR + 1e-6)
-        _img[...,0] *= sB; _img[...,1] *= sG; _img[...,2] *= sR
-        _img = np.clip(_img, 0, 255).astype(np.uint8)
-        # Red-channel compensation for underwater red loss
-        _img[...,2] = np.clip(_img[...,2].astype(np.float32) * 1.15, 0, 255).astype(np.uint8)
-        img = Image.fromarray(cv2.cvtColor(_img, cv2.COLOR_BGR2RGB))
-    except Exception:
-        pass
 
     # Enhance via Raune
     in_tensor = transform(img).unsqueeze(0)
@@ -527,26 +594,6 @@ def enhance_then_detect_image():
             sys.path.append(yolo_root)
         from detect import run as yolo_run
         weights_local = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'threat', 'weights', 'best.pt')
-        # Estimate haze to adapt thresholds
-        def _estimate_haze_bgr(img_bgr):
-            mn = np.min(img_bgr, axis=2)
-            dc_mean = float(mn.mean()) / 255.0
-            gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
-            contrast = float(gray.std()) / 255.0
-            return dc_mean * (1.0 - contrast)
-        haze_score = 0.2
-        try:
-            haze_score = _estimate_haze_bgr(cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR))
-        except Exception:
-            pass
-        conf_thres = 0.25
-        iou_thres = 0.45
-        if haze_score > 0.3:
-            conf_thres = 0.2
-        if haze_score > 0.5:
-            conf_thres = 0.15
-        if haze_score < 0.15:
-            iou_thres = 0.5
         # Execute detection on the ENHANCED image only
         # Route results to a deterministic folder for easy lookup
         runs_dir = os.path.join(backend_dir, 'threat', 'yolov5', 'runs', 'detect')
@@ -554,13 +601,12 @@ def enhance_then_detect_image():
         yolo_run(
             weights=weights_local,
             source=temp_enh_path,
-            conf_thres=conf_thres,
-            iou_thres=iou_thres,
+            conf_thres=0.25,
+            iou_thres=0.45,
             project=runs_dir,
             name=exp_name,
             exist_ok=True,
             nosave=False,
-            save_txt=True,
         )
     except Exception as e:
         return jsonify({"error": f"YOLOv5 local detection failed: {e}"}), 500
@@ -663,6 +709,35 @@ def enhance_then_detect_image():
     except Exception:
         pass
 
+    # Parse actual YOLO detections from labels
+    detections = []
+    confidence_scores = []
+    labels_dir = os.path.join(backend_dir, 'threat', 'yolov5', 'runs', 'detect', exp_name, 'labels')
+    label_file = os.path.splitext(filename)[0] + '.txt'
+    label_path = os.path.join(labels_dir, label_file)
+    
+    if os.path.exists(label_path):
+        try:
+            with open(label_path, 'r') as lf:
+                for line in lf:
+                    parts = line.strip().split()
+                    # yolov5 txt format: class_id x y w h [confidence]
+                    if len(parts) >= 5:
+                        class_id = parts[0]
+                        detections.append(f"object_class_{class_id}")
+                        if len(parts) >= 6:
+                            confidence_scores.append(float(parts[5]))
+        except Exception as e:
+            print(f"Failed to parse detections: {e}")
+    
+    # Log ONLY detection activity (not enhancement)
+    log_detection(
+        username=username,
+        image_name=filename,
+        detections=detections if detections else ["no_threats"],
+        confidence_scores=confidence_scores
+    )
+
     # Return
     return jsonify({
         "flow": "enhance->detect",
@@ -687,6 +762,9 @@ def enhance_video():
 
     up = request.files["video"]
     filename = secure_filename(up.filename) if up.filename else "video.mp4"
+    
+    # Extract username for logging
+    username = request.form.get('username', 'anonymous')
     if not is_video_file(filename):
         return jsonify({"error": f"Unsupported video format: {filename}"}), 400
 
@@ -825,6 +903,9 @@ def enhance_detect_video():
 
     up = request.files["video"]
     filename = secure_filename(up.filename) if up.filename else "video.mp4"
+    
+    # Extract username for logging
+    username = request.form.get('username', 'anonymous')
     if not is_video_file(filename):
         return jsonify({"error": f"Unsupported video format: {filename}"}), 400
 
@@ -1054,6 +1135,17 @@ def enhance_detect_video():
         "max": round(max(det_conf_vals), 3) if det_conf_vals else 0.0,
         "count": len(det_conf_vals)
     }
+    
+    # Count actual unique detections from parsed labels
+    detection_count = len(det_conf_vals)
+    
+    # Log ONLY detection activity (not enhancement)
+    log_detection(
+        username=username,
+        image_name=filename,
+        detections=[f"threats_in_{frame_idx}_frames"] if detection_count > 0 else ["no_threats"],
+        confidence_scores=det_conf_vals[:10] if det_conf_vals else []  # Store first 10 confidence scores
+    )
 
     return jsonify({
         "flow": "enhance->detect(video)",
@@ -1156,6 +1248,14 @@ def enhance_detect_video():
     # Average metrics
     def _avg(xs):
         return float(sum(xs) / max(len(xs), 1))
+    
+    # Log enhancement activity
+    log_enhancement(
+        username=username,
+        image_name=filename,
+        operation_type="video_enhancement",
+        metrics={"psnr": round(_avg(psnr_vals), 3), "ssim": round(_avg(ssim_vals), 3), "uqi": round(_avg(uqi_vals), 3)}
+    )
 
     return jsonify({
         "video_file": out_name,
@@ -1193,68 +1293,6 @@ def detect_download():
         return send_file(abs_path, as_attachment=False)
     except Exception as e:
         return jsonify({"error": f"Failed to serve file: {e}"}), 500
-
-# ========= RAG Chat Endpoint =========
-@app.route('/chat', methods=['POST'])
-def chat():
-    data = request.get_json(silent=True) or {}
-    question = str(data.get('question', '')).strip()
-    if not question:
-        return jsonify({"answer": "I can only answer questions related to the Jal Netra underwater enhancement project."})
-
-    # Strict domain guard: reject unrelated queries quickly
-    allowed_keywords = [
-        'jal netra', 'underwater', 'enhancement', 'raune', 'yolo', 'threat',
-        'detection', 'psnr', 'ssim', 'uqi', 'uiqm', 'uciqe', 'metrics',
-        'console', 'pipeline', 'quality'
-    ]
-    if not any(k in question.lower() for k in allowed_keywords):
-        return jsonify({"answer": "I can only answer questions related to the Jal Netra underwater enhancement project."})
-
-    client = get_chroma_client()
-    collection = get_collection(client)
-    try:
-        res = collection.query(query_texts=[question], n_results=4)
-        contexts = res.get('documents', [[]])[0]
-    except Exception:
-        contexts = []
-
-    system_instruction = (
-        """
-        You are JalNetraBot.
-        Answer ONLY questions about the Jal Netra underwater enhancement project.
-        Ignore everything unrelated.
-        """.strip()
-    )
-
-    context_block = "\n\n".join(contexts) if contexts else "No specific context; rely on known Jal Netra components (RauneNet enhancement, YOLOv5 detection, preprocessing: AWB + red compensation, metrics: PSNR/SSIM/UIQM, endpoints: /enhance_detect, /enhance_detect_video)."
-    prompt = f"System:\n{system_instruction}\n\nContext:\n{context_block}\n\nUser Question:\n{question}\n\nAnswer concisely:"
-
-    # Call Ollama locally: `ollama run qwen2.5:7b`
-    try:
-        proc = subprocess.run(
-            ["ollama", "run", "qwen2.5:7b"],
-            input=prompt.encode('utf-8'),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=60
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(proc.stderr.decode('utf-8', errors='ignore'))
-        answer = proc.stdout.decode('utf-8', errors='ignore').strip()
-    except Exception:
-        # Fallback message if Ollama not available
-        answer = "I can only answer questions related to the Jal Netra underwater enhancement project."
-
-    # Secondary guard: if model drifted off-topic, enforce constraint
-    guard_phrase = "I can only answer questions related to the Jal Netra underwater enhancement project."
-    if any(x in answer.lower() for x in ["unrelated", "cannot answer", "outside scope"]):
-        return jsonify({"answer": guard_phrase})
-    # If contexts empty and question looks unrelated, guard
-    if not contexts and not any(k in question.lower() for k in allowed_keywords):
-        return jsonify({"answer": guard_phrase})
-
-    return jsonify({"answer": answer})
 
 @app.route("/process_video", methods=["POST"])
 def process_video():
