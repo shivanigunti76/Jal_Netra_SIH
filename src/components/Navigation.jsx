@@ -9,7 +9,20 @@ const Navigation = () => {
   const navigate = useNavigate();
   const { theme, toggleTheme } = useTheme();
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [userData, setUserData] = useState(null);
   const settingsRef = useRef(null);
+
+  useEffect(() => {
+    // Get user data from localStorage
+    const storedUser = localStorage.getItem('user');
+    if (storedUser) {
+      try {
+        setUserData(JSON.parse(storedUser));
+      } catch (error) {
+        console.error('Error parsing user data:', error);
+      }
+    }
+  }, []);
 
   useEffect(() => {
     const handleClickOutside = (event) => {
@@ -176,14 +189,20 @@ const Navigation = () => {
                       <div className={`w-10 h-10 rounded-full flex items-center justify-center ${
                         theme === 'dark' ? 'bg-cyan-600' : 'bg-blue-600'
                       }`}>
-                        <User className="text-white" size={20} />
+                        {userData ? (
+                          <span className="text-white font-bold text-sm">
+                            {userData.username.substring(0, 2).toUpperCase()}
+                          </span>
+                        ) : (
+                          <User className="text-white" size={20} />
+                        )}
                       </div>
                       <div>
                         <p className={`font-semibold ${theme === 'dark' ? 'text-cyan-100' : 'text-slate-800'}`}>
-                          Guest User
+                          {userData?.username || 'User'}
                         </p>
                         <p className={`text-sm ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-500'}`}>
-                          guest@example.com
+                          {userData?.email || 'user@example.com'}
                         </p>
                       </div>
                     </div>
