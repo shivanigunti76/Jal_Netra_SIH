@@ -339,9 +339,9 @@ const ChatbotPage = () => {
                       <div className="text-center">
                         <p className={`text-xs mb-2 ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'}`}>Enhanced</p>
                         {initialResultData.isVideo ? (
-                          <video src={initialResultData.enhanced} autoPlay muted loop playsInline className="w-full h-48 object-cover rounded-lg border border-cyan-500/20" />
+                          <video src={initialResultData.enhanced} autoPlay muted loop playsInline className="w-full h-48 object-contain rounded-lg border border-cyan-500/20 bg-black" />
                         ) : (
-                          <img src={initialResultData.enhanced} alt="Enhanced" className="w-full h-48 object-cover rounded-lg border border-cyan-500/20" />
+                          <img src={initialResultData.enhanced} alt="Enhanced" className="w-full h-48 object-contain rounded-lg border border-cyan-500/20 bg-black" />
                         )}
                       </div>
                     )}
@@ -350,9 +350,9 @@ const ChatbotPage = () => {
                       <div className="text-center">
                         <p className={`text-xs mb-2 ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'}`}>Annotated</p>
                         {initialResultData.isVideo ? (
-                          <video src={initialResultData.annotated} autoPlay muted loop playsInline className="w-full h-48 object-cover rounded-lg border border-cyan-500/20" />
+                          <video src={initialResultData.annotated} autoPlay muted loop playsInline className="w-full h-48 object-contain rounded-lg border border-cyan-500/20 bg-black" />
                         ) : (
-                          <img src={initialResultData.annotated} alt="Annotated" className="w-full h-48 object-cover rounded-lg border border-cyan-500/20" />
+                          <img src={initialResultData.annotated} alt="Annotated" className="w-full h-48 object-contain rounded-lg border border-cyan-500/20 bg-black" />
                         )}
                       </div>
                     )}

@@ -96,6 +96,8 @@ const OperationsConsole = () => {
           psnr: Number(rawMetrics.psnr ?? 0),
           ssim: Number(rawMetrics.ssim ?? 0),
           uqim: Number((rawMetrics.uqim ?? rawMetrics.uqi ?? 0)),
+          uciqe: (rawMetrics.uciqe !== undefined && rawMetrics.uciqe !== null) ? Number(rawMetrics.uciqe) : undefined,
+          niqe: (rawMetrics.niqe !== undefined && rawMetrics.niqe !== null) ? Number(rawMetrics.niqe) : undefined,
         };
 
         resultData = {
@@ -119,6 +121,8 @@ const OperationsConsole = () => {
           psnr: Number(rawMetrics.psnr ?? 0),
           ssim: Number(rawMetrics.ssim ?? 0),
           uqim: Number((rawMetrics.uqim ?? rawMetrics.uqi ?? 0)),
+          uciqe: (rawMetrics.uciqe !== undefined && rawMetrics.uciqe !== null) ? Number(rawMetrics.uciqe) : undefined,
+          niqe: (rawMetrics.niqe !== undefined && rawMetrics.niqe !== null) ? Number(rawMetrics.niqe) : undefined,
         };
 
         resultData = {
@@ -460,16 +464,25 @@ const OperationsConsole = () => {
                 </div>
               </div>
 
-              {/* Metrics Cards - Three Columns */}
-              <div className="grid grid-cols-3 gap-4">
-                {[
-                  { label: 'SSIM', value: result.metrics.ssim, unit: '', color: 'text-green-400' },
-                  { label: 'UQIM', value: result.metrics.uqim, unit: '', color: 'text-blue-400' },
-                  { label: 'PSNR', value: result.metrics.psnr, unit: 'dB', color: 'text-yellow-400' }
-                ].map((metric) => (
+              {/* Metrics Cards - single line, scroll if overflow */}
+              <div className="flex flex-nowrap justify-center gap-4 overflow-x-auto px-2">
+                {(() => {
+                  const cards = [
+                    { label: 'SSIM', value: result.metrics.ssim, unit: '', color: 'text-green-400' },
+                    { label: 'UQIM', value: result.metrics.uqim, unit: '', color: 'text-blue-400' },
+                    { label: 'PSNR', value: result.metrics.psnr, unit: 'dB', color: 'text-yellow-400' }
+                  ];
+                  if (typeof result.metrics.uciqe !== 'undefined' && result.metrics.uciqe !== null) {
+                    cards.push({ label: 'UCIQE', value: Number(result.metrics.uciqe), unit: '', color: 'text-purple-400' });
+                  }
+                  if (typeof result.metrics.niqe !== 'undefined' && result.metrics.niqe !== null) {
+                    cards.push({ label: 'NIQE', value: Number(result.metrics.niqe), unit: '', color: 'text-rose-400' });
+                  }
+                  return cards;
+                })().map((metric) => (
                   <div
                     key={metric.label}
-                    className={`p-6 rounded-lg border text-center ${
+                    className={`p-6 rounded-lg border text-center w-56 flex-none ${
                       theme === 'dark'
                         ? 'border-slate-700 bg-slate-800/40'
                         : 'border-slate-200 bg-white/60'

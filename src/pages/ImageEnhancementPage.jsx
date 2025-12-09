@@ -86,7 +86,9 @@ const ImageEnhancementPage = () => {
           metrics: {
             ssim: enhancedData?.metrics?.ssim ?? 0.0,
             uqim: enhancedData?.metrics?.uqi ?? 0.0,
-            psnr: enhancedData?.metrics?.psnr ?? 0.0
+            psnr: enhancedData?.metrics?.psnr ?? 0.0,
+            uciqe: enhancedData?.metrics?.uciqe,
+            niqe: enhancedData?.metrics?.niqe,
           }
         });
       } else {
@@ -99,7 +101,9 @@ const ImageEnhancementPage = () => {
           metrics: {
             ssim: enhancedData?.metrics?.ssim ?? 0.0,
             uqim: enhancedData?.metrics?.uqi ?? 0.0,
-            psnr: enhancedData?.metrics?.psnr ?? 0.0
+            psnr: enhancedData?.metrics?.psnr ?? 0.0,
+            uciqe: enhancedData?.metrics?.uciqe,
+            niqe: enhancedData?.metrics?.niqe,
           }
         });
       }
@@ -359,20 +363,32 @@ const ImageEnhancementPage = () => {
                   </div>
                 )}
 
-                {/* Metrics row - unchanged */}
-                <div className="grid grid-cols-3 gap-6 text-center mt-8">
-                  <div className={`p-6 rounded-lg border ${theme === 'dark' ? 'border-slate-700 bg-slate-800/40' : 'border-slate-200 bg-white/60'} flex flex-col items-center justify-center`}>
+                {/* Metrics row - single line, scroll if overflow */}
+                <div className="flex flex-nowrap justify-center gap-6 text-center mt-8 overflow-x-auto px-2">
+                  <div className={`${theme === 'dark' ? 'border-slate-700 bg-slate-800/40' : 'border-slate-200 bg-white/60'} p-6 rounded-lg border flex flex-col items-center justify-center w-56`}>
                     <span className={`text-sm mb-3 ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'}`}>SSIM</span>
                     <span className="font-mono text-3xl font-bold text-green-400">{result.metrics.ssim.toFixed(2)}</span>
                   </div>
-                  <div className={`p-6 rounded-lg border ${theme === 'dark' ? 'border-slate-700 bg-slate-800/40' : 'border-slate-200 bg-white/60'} flex flex-col items-center justify-center`}>
+                  <div className={`${theme === 'dark' ? 'border-slate-700 bg-slate-800/40' : 'border-slate-200 bg-white/60'} p-6 rounded-lg border flex flex-col items-center justify-center w-56 flex-none`}>
                     <span className={`text-sm mb-3 ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'}`}>UQIM</span>
                     <span className="font-mono text-3xl font-bold text-blue-400">{result.metrics.uqim.toFixed(2)}</span>
                   </div>
-                  <div className={`p-6 rounded-lg border ${theme === 'dark' ? 'border-slate-700 bg-slate-800/40' : 'border-slate-200 bg-white/60'} flex flex-col items-center justify-center`}>
+                  <div className={`${theme === 'dark' ? 'border-slate-700 bg-slate-800/40' : 'border-slate-200 bg-white/60'} p-6 rounded-lg border flex flex-col items-center justify-center w-56 flex-none`}>
                     <span className={`text-sm mb-3 ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'}`}>PSNR</span>
                     <span className="font-mono text-3xl font-bold text-yellow-400">{result.metrics.psnr.toFixed(2)} dB</span>
                   </div>
+                  {typeof result.metrics.uciqe !== 'undefined' && result.metrics.uciqe !== null && (
+                    <div className={`${theme === 'dark' ? 'border-slate-700 bg-slate-800/40' : 'border-slate-200 bg-white/60'} p-6 rounded-lg border flex flex-col items-center justify-center w-56 flex-none`}>
+                      <span className={`text-sm mb-3 ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'}`}>UCIQE</span>
+                      <span className="font-mono text-3xl font-bold text-purple-400">{Number(result.metrics.uciqe).toFixed(2)}</span>
+                    </div>
+                  )}
+                  {typeof result.metrics.niqe !== 'undefined' && result.metrics.niqe !== null && (
+                    <div className={`${theme === 'dark' ? 'border-slate-700 bg-slate-800/40' : 'border-slate-200 bg-white/60'} p-6 rounded-lg border flex flex-col items-center justify-center w-56 flex-none`}>
+                      <span className={`text-sm mb-3 ${theme === 'dark' ? 'text-cyan-300/70' : 'text-slate-600'}`}>NIQE</span>
+                      <span className="font-mono text-3xl font-bold text-rose-400">{Number(result.metrics.niqe).toFixed(2)}</span>
+                    </div>
+                  )}
                 </div>
               </div>
             </motion.div>

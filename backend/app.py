@@ -629,21 +629,7 @@ use_att_down = True
 img_height = 256
 img_width = 256
 
-# Robustly import RauneNet from local models even if a 3rd-party 'models' exists
-try:
-    from models.raune_net import RauneNet  # prefer absolute if it resolves to our local folder
-except Exception:
-    try:
-        # Fallback: import directly from file to avoid top-level package name conflicts
-        import importlib.util
-        _raune_path = os.path.join(_MODELS_DIR, 'raune_net.py')
-        spec = importlib.util.spec_from_file_location('raune_net', _raune_path)
-        _raune_mod = importlib.util.module_from_spec(spec)
-        assert spec is not None and spec.loader is not None
-        spec.loader.exec_module(_raune_mod)
-        RauneNet = _raune_mod.RauneNet
-    except Exception as _e:
-        raise ImportError(f"Failed to import RauneNet from {_MODELS_DIR}: {_e}")
+# Removed RAUNE-Net import; using FUNIEGAN instead
 # Threat detection (YOLOv5 wrapper)
 try:
     from threat.inference import UnderwaterDetector
@@ -686,37 +672,39 @@ def debug_yolo_names():
 
 # Try to instantiate model to match saved weights strictly
 def _build_model_matching_weights():
-    # Correct filename (present in backend/weights)
-    state = torch.load("weights/weights_95.pth", map_location="cpu")
-    candidates = []
-    # Common RAUNE configs to try
-    for n_down_try in [2, 3]:
-        for n_blocks_try in [6, 9, 12, 18, 24, 30]:
-            for use_att_up_try in [False, True]:
-                for use_att_down_try in [True, False]:
-                    candidates.append((n_blocks_try, n_down_try, use_att_up_try, use_att_down_try))
-    last_error = None
-    for (nb, nd, uau, uad) in candidates:
-        m = RauneNet(channels, 3, nb, nd, ngf=64, use_att_up=uau, use_att_down=uad)
-        try:
-            m.load_state_dict(state, strict=True)
-            print(f"Loaded weights with config: n_blocks={nb}, n_down={nd}, use_att_up={uau}, use_att_down={uad}")
-            return m
-        except Exception as e:
-            last_error = e
-            continue
-    # Fallback: load non-strict but warn
-    m = RauneNet(channels, 3, num_blocks, num_down, ngf=64, use_att_up=use_att_up, use_att_down=use_att_down)
-    try:
-        m.load_state_dict(state, strict=False)
-        print("Warning: Loaded weights non-strict. Outputs may be degraded.")
-    except Exception as e:
-        print(f"Failed to load weights even non-strict: {e}")
-        raise last_error or e
+    """Initialize FUNIEGAN generator with provided weights, replacing RAUNE-Net."""
+    import importlib.util
+    backend_dir = os.path.dirname(os.path.abspath(__file__))
+    # Resolve funiegan module directly from file to avoid 'models' name conflicts
+    funie_path = os.path.join(backend_dir, 'models', 'funiegan.py')
+    if not os.path.exists(funie_path):
+        raise FileNotFoundError(f"FUNIEGAN module not found at {funie_path}")
+    spec = importlib.util.spec_from_file_location('funiegan_module', funie_path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec is not None and spec.loader is not None
+    spec.loader.exec_module(mod)
+    GeneratorFunieGAN = getattr(mod, 'GeneratorFunieGAN')
+
+    candidate_paths = [
+        os.path.join(backend_dir, 'weights', 'generator_95.pth'),
+        os.path.join(os.path.dirname(backend_dir), 'weights', 'generator_95.pth'),
+    ]
+    weights_path = next((p for p in candidate_paths if os.path.exists(p)), None)
+    if not weights_path:
+        raise FileNotFoundError(f"FUNIEGAN weights not found. Tried: {candidate_paths}")
+    m = GeneratorFunieGAN()
+    state = torch.load(weights_path, map_location='cpu')
+    m.load_state_dict(state)
+    print("Loaded FUNIEGAN generator weights")
     return m
 
 model = _build_model_matching_weights()
 model.eval()
+transform = transforms.Compose([
+    transforms.Resize((256, 256), transforms.InterpolationMode.BICUBIC),
+    transforms.ToTensor(),
+    transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
+])
 
 # Initialize detector if available
 detector = None
@@ -808,6 +796,125 @@ transform = transforms.Compose([
     transforms.ToTensor(),
     transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
 ])
+
+# ========= Metrics Helpers: UCIQE and NIQE =========
+# Best-effort imports for NIQE backends
+try:
+    from skimage import __version__ as _skimage_ver
+except Exception:
+    _skimage_ver = None
+try:
+    from skimage.metrics import niqe as _skimage_niqe
+    _HAS_SKIMAGE_NIQE = True
+except Exception as e:
+    print(f"[metrics] skimage NIQE import failed: {e}")
+    _HAS_SKIMAGE_NIQE = False
+
+try:
+    import pyiqa as _pyiqa
+    _HAS_PYIQA = True
+except Exception as e:
+    print(f"[metrics] pyiqa import failed: {e}")
+    _HAS_PYIQA = False
+
+print(f"[metrics] NIQE availability -> skimage: {_HAS_SKIMAGE_NIQE} (ver={_skimage_ver}), pyiqa: {_HAS_PYIQA}")
+
+def compute_uciqe(rgb_np):
+    """Compute UCIQE on an RGB uint8 numpy image. Returns float or None on failure.
+    UCIQE = 0.4680*std(chroma) + 0.2745*con_l + 0.2576*mean(saturation)
+    """
+    try:
+        if not isinstance(rgb_np, np.ndarray) or rgb_np.ndim != 3 or rgb_np.shape[2] != 3:
+            return None
+        # LAB via OpenCV preferred
+        if cv2 is not None:
+            lab = cv2.cvtColor(rgb_np, cv2.COLOR_RGB2LAB).astype(np.float32)
+            L = lab[..., 0] * (100.0 / 255.0)
+            a = lab[..., 1] - 128.0
+            b = lab[..., 2] - 128.0
+        else:
+            # Pillow fallback
+            arr = np.asarray(Image.fromarray(rgb_np, 'RGB').convert('LAB')).astype(np.float32)
+            L = arr[..., 0] * (100.0 / 255.0)
+            a = arr[..., 1] - 128.0
+            b = arr[..., 2] - 128.0
+        chroma = np.sqrt(a * a + b * b)
+        std_c = float(np.std(chroma))
+        # L contrast between 1st and 99th percentiles
+        p1 = float(np.percentile(L, 1))
+        p99 = float(np.percentile(L, 99))
+        con_l = p99 - p1
+        # Mean saturation from HSV
+        if cv2 is not None:
+            hsv = cv2.cvtColor(rgb_np, cv2.COLOR_RGB2HSV).astype(np.float32)
+            S = hsv[..., 1] / 255.0
+        else:
+            arr_hsv = np.asarray(Image.fromarray(rgb_np, 'RGB').convert('HSV')).astype(np.float32)
+            S = arr_hsv[..., 1] / 255.0
+        mu_s = float(np.mean(S))
+        return 0.4680 * std_c + 0.2745 * con_l + 0.2576 * mu_s
+    except Exception:
+        return None
+
+_pyiqa_metric_cache = None
+def compute_niqe(rgb_np):
+    """Compute NIQE on an RGB uint8 numpy image. Returns float or None on failure.
+    Prefers scikit-image's NIQE; falls back to pyiqa if available.
+    Lower is better.
+    """
+    try:
+        if not isinstance(rgb_np, np.ndarray):
+            return None
+        # Convert to grayscale float32 [0,1]
+        if rgb_np.ndim == 3 and rgb_np.shape[2] == 3:
+            if cv2 is not None:
+                gray = cv2.cvtColor(rgb_np, cv2.COLOR_RGB2GRAY)
+            else:
+                gray = np.dot(rgb_np[..., :3], [0.299, 0.587, 0.114]).astype(np.uint8)
+        else:
+            gray = rgb_np
+        gray = gray.astype(np.float32) / 255.0
+
+        # Ensure reasonable size for NIQE computation (skimage requires sufficient texture)
+        try:
+            gh, gw = gray.shape[:2]
+            min_side = 96
+            if gh < min_side or gw < min_side:
+                scale = max(min_side/gh, min_side/gw)
+                new_w = int(round(gw*scale))
+                new_h = int(round(gh*scale))
+                gray = cv2.resize(gray, (new_w, new_h), interpolation=cv2.INTER_CUBIC)
+        except Exception:
+            pass
+
+        if _HAS_SKIMAGE_NIQE:
+            val = _skimage_niqe(gray)
+            try:
+                v = float(val)
+                if not np.isfinite(v):
+                    return None
+                return v
+            except Exception:
+                return None
+        if _HAS_PYIQA:
+            import torch as _torch
+            global _pyiqa_metric_cache
+            if _pyiqa_metric_cache is None:
+                _pyiqa_metric_cache = _pyiqa.create_metric('niqe', device='cpu')
+            img = _torch.from_numpy(rgb_np).permute(2, 0, 1).float() / 255.0
+            img = img.unsqueeze(0)
+            val = _pyiqa_metric_cache(img)
+            try:
+                v = float(val.item())
+                if not np.isfinite(v):
+                    return None
+                return v
+            except Exception:
+                return None
+        # No true NIQE backend available; return None so UI omits NIQE
+        return None
+    except Exception:
+        return None
 
 # ========= 4. INFERENCE API ==========
 @app.route("/enhance", methods=["POST"])
@@ -918,6 +1025,14 @@ def enhance_image():
     ssim_val = _ssim(output, input_t)
     uqi_val = _uqi(output, input_t)
 
+    # Additional no-reference metrics on enhanced image
+    try:
+        enhanced_np = np.array(out_img.convert('RGB'))
+    except Exception:
+        enhanced_np = None
+    uciqe_val = compute_uciqe(enhanced_np) if enhanced_np is not None else None
+    niqe_val = compute_niqe(enhanced_np) if enhanced_np is not None else None
+
     # Save enhanced image to backend/outputs with timestamp (absolute path)
     backend_dir = os.path.dirname(os.path.abspath(__file__))
     outputs_dir = os.path.join(backend_dir, "outputs")
@@ -936,12 +1051,24 @@ def enhance_image():
         username=username,
         image_name=filename,
         operation_type="image_enhancement",
-        metrics={"psnr": round(psnr_val, 3), "ssim": round(ssim_val, 3), "uqi": round(uqi_val, 3)}
+        metrics={
+            "psnr": round(psnr_val, 3),
+            "ssim": round(ssim_val, 3),
+            "uqi": round(uqi_val, 3),
+            "uciqe": (round(float(uciqe_val), 3) if isinstance(uciqe_val, (int, float)) else None),
+            "niqe": (round(float(niqe_val), 3) if isinstance(niqe_val, (int, float)) else None),
+        }
     )
 
     return jsonify({
         "image": f"data:image/png;base64,{b64_image}",
-        "metrics": {"psnr": round(psnr_val, 3), "ssim": round(ssim_val, 3), "uqi": round(uqi_val, 3)},
+        "metrics": {
+            "psnr": round(psnr_val, 3),
+            "ssim": round(ssim_val, 3),
+            "uqi": round(uqi_val, 3),
+            "uciqe": (round(float(uciqe_val), 3) if isinstance(uciqe_val, (int, float)) else None),
+            "niqe": (round(float(niqe_val), 3) if isinstance(niqe_val, (int, float)) else None),
+        },
         "file": file_path,
         "file_exists": os.path.exists(file_path)
     })
@@ -1091,6 +1218,18 @@ def enhance_then_detect_image():
     ssim_val = _ssim(out_den, in_den)
     uqi_val = _uqi(out_den, in_den)
 
+    # Additional no-reference metrics on enhanced image
+    try:
+        enhanced_np2 = np.array(enhanced_pil.convert('RGB'))
+    except Exception:
+        enhanced_np2 = None
+    uciqe_val = compute_uciqe(enhanced_np2) if enhanced_np2 is not None else None
+    niqe_val = compute_niqe(enhanced_np2) if enhanced_np2 is not None else None
+    try:
+        print(f"[metrics] image NIQE: {niqe_val}, UCIQE: {uciqe_val}")
+    except Exception:
+        pass
+
     # Cleanup temp
     try:
         os.remove(temp_enh_path)
@@ -1166,7 +1305,13 @@ def enhance_then_detect_image():
         "annotated_url": (f"/detect_download?path={annotated_path}" if annotated_path and os.path.exists(annotated_path) else None),
         "detector": "yolov5-local",
         "weights": weights_local,
-        "metrics": {"psnr": round(psnr_val, 3), "ssim": round(ssim_val, 3), "uqi": round(uqi_val, 3)},
+        "metrics": {
+            "psnr": round(psnr_val, 3),
+            "ssim": round(ssim_val, 3),
+            "uqi": round(uqi_val, 3),
+            "uciqe": (round(float(uciqe_val), 3) if isinstance(uciqe_val, (int, float)) else None),
+            "niqe": (round(float(niqe_val), 3) if isinstance(niqe_val, (int, float)) else None),
+        },
     })
 
 @app.route("/enhance_video", methods=["POST"])
@@ -1217,6 +1362,7 @@ def enhance_video():
     )
 
     psnr_vals, ssim_vals, uqi_vals = [], [], []
+    uciqe_vals, niqe_vals = [], []
 
     # Local helpers
     import torch as _torch
@@ -1310,6 +1456,24 @@ def enhance_video():
                 out_np = cv2.resize(out_np, (width, height), interpolation=cv2.INTER_CUBIC)
             # Ensure dimensions divisible by 16 for H.264 macroblocks
             out_np = _pad_mb16(out_np)
+
+            # No-reference metrics on enhanced frame (RGB uint8)
+            try:
+                u_v = compute_uciqe(out_np)
+                if isinstance(u_v, (int, float)):
+                    uciqe_vals.append(float(u_v))
+            except Exception:
+                pass
+            try:
+                n_v = compute_niqe(out_np)
+                if isinstance(n_v, (int, float)):
+                    niqe_vals.append(float(n_v))
+            except Exception:
+                pass
+            try:
+                print(f"[metrics] video frame NIQE: {n_v if 'n_v' in locals() else None}, UCIQE: {u_v if 'u_v' in locals() else None}")
+            except Exception:
+                pass
             writer.append_data(out_np)
     finally:
         cap.release()
@@ -1332,7 +1496,13 @@ def enhance_video():
         username=username,
         image_name=filename,
         operation_type="video_enhancement",
-        metrics={"psnr": _avg(psnr_vals), "ssim": _avg(ssim_vals), "uqi": _avg(uqi_vals)}
+        metrics={
+            "psnr": _avg(psnr_vals),
+            "ssim": _avg(ssim_vals),
+            "uqi": _avg(uqi_vals),
+            "uciqe": _avg(uciqe_vals) if uciqe_vals else None,
+            "niqe": _avg(niqe_vals) if niqe_vals else None,
+        }
     )
 
     # Respond with output file info
@@ -1340,7 +1510,13 @@ def enhance_video():
         "video_file": f"/outputs/{out_name}",
         "video_url": f"/download/{out_name}",
         "frames": frames,
-        "metrics": {"psnr": _avg(psnr_vals), "ssim": _avg(ssim_vals), "uqi": _avg(uqi_vals)}
+        "metrics": {
+            "psnr": _avg(psnr_vals),
+            "ssim": _avg(ssim_vals),
+            "uqi": _avg(uqi_vals),
+            "uciqe": _avg(uciqe_vals) if uciqe_vals else None,
+            "niqe": _avg(niqe_vals) if niqe_vals else None,
+        }
     })
 
 @app.route("/enhance_detect_video", methods=["POST"])
@@ -1398,6 +1574,7 @@ def enhance_detect_video():
 
     # Metric accumulators
     psnr_vals, ssim_vals, uqi_vals = [], [], []
+    uciqe_vals, niqe_vals = [], []
     # Detection confidence accumulators
     det_conf_vals = []
 
@@ -1540,6 +1717,31 @@ def enhance_detect_video():
             psnr_val = _psnr(out_den, in_den)
             ssim_val = _ssim(out_den, in_den)
             uqi_val = _uqi(out_den, in_den)
+            try:
+                psnr_vals.append(psnr_val)
+                ssim_vals.append(ssim_val)
+                uqi_vals.append(uqi_val)
+            except Exception:
+                pass
+
+            # No-reference metrics on enhanced frame
+            try:
+                enh_np = np.array(enh_pil.convert('RGB'))
+            except Exception:
+                enh_np = None
+            if enh_np is not None:
+                try:
+                    u_val = compute_uciqe(enh_np)
+                    if isinstance(u_val, (int, float)):
+                        uciqe_vals.append(float(u_val))
+                except Exception:
+                    pass
+                try:
+                    n_val = compute_niqe(enh_np)
+                    if isinstance(n_val, (int, float)):
+                        niqe_vals.append(float(n_val))
+                except Exception:
+                    pass
 
             # Parse detection confidences from labels if present
             labels_dir = os.path.join(run_dir, exp_name, 'labels')
@@ -1609,7 +1811,13 @@ def enhance_detect_video():
         "runs_dir": os.path.join(run_dir, exp_name),
         "weights": weights_local,
         "frames": frame_idx,
-        "metrics": {"psnr": _safe_mean(psnr_vals), "ssim": _safe_mean(ssim_vals), "uqi": _safe_mean(uqi_vals)},
+        "metrics": {
+            "psnr": _safe_mean(psnr_vals),
+            "ssim": _safe_mean(ssim_vals),
+            "uqi": _safe_mean(uqi_vals),
+            "uciqe": _safe_mean(uciqe_vals) if uciqe_vals else None,
+            "niqe": _safe_mean(niqe_vals) if niqe_vals else None,
+        },
         "detection_confidence": det_conf_summary,
     })
 
