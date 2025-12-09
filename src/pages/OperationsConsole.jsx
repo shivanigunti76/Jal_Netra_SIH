@@ -21,6 +21,90 @@ const OperationsConsole = () => {
     { id: '5', name: 'Completed', status: 'pending' },
   ]);
   const [result, setResult] = useState(null);
+  const [explainability, setExplainability] = useState(null);
+  const [isExplaining, setIsExplaining] = useState(false);
+  const [isGeneratingReport, setIsGeneratingReport] = useState(false);
+
+  const handleGenerateReport = async () => {
+    if (!result || !result.annotatedImage) return;
+    
+    setIsGeneratingReport(true);
+    try {
+      // Prepare detections data from explainability if available
+      let detections = [];
+      if (explainability && explainability.explanations) {
+        detections = explainability.explanations.map(exp => ({
+          class: exp.class,
+          confidence: exp.confidence,
+          risk_level: exp.threat_info.risk_level,
+          explanation: exp.explanation
+        }));
+      }
+      
+      const response = await fetch('http://127.0.0.1:5000/generate_detection_report', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          originalImage: result.originalImage,
+          detectedImage: result.annotatedImage,
+          detections: detections,
+          metrics: result.metrics
+        })
+      });
+      
+      if (!response.ok) {
+        throw new Error('Failed to generate report');
+      }
+      
+      const data = await response.json();
+      
+      // Download the PDF
+      const link = document.createElement('a');
+      link.href = data.report;
+      link.download = data.filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      
+    } catch (error) {
+      console.error('Error generating report:', error);
+      alert('Failed to generate report. Please try again.');
+    } finally {
+      setIsGeneratingReport(false);
+    }
+  };
+
+  const handleExplainDetection = async () => {
+    if (!result || !result.annotatedImage) return;
+    
+    setIsExplaining(true);
+    try {
+      const response = await fetch('http://127.0.0.1:5000/explain_detection', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          image: result.enhancedImage,
+          detections: []
+        })
+      });
+      
+      if (!response.ok) {
+        throw new Error('Failed to generate explanation');
+      }
+      
+      const data = await response.json();
+      setExplainability(data);
+    } catch (error) {
+      console.error('Error generating explanation:', error);
+      alert('Failed to generate explanation. Please try again.');
+    } finally {
+      setIsExplaining(false);
+    }
+  };
 
   const processImage = async () => {
     setIsProcessing(true);
@@ -379,37 +463,24 @@ const OperationsConsole = () => {
               <div className="flex justify-between items-center mb-6">
                 <h2 className={`text-xl font-semibold ${theme === 'dark' ? 'text-cyan-100' : 'text-slate-800'}`}>Analysis Results</h2>
                 <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      // Pass current result context to Chat page
-                      navigate('/chatbot', {
-                        state: {
-                          source: 'operations',
-                          isVideo: result.isVideo,
-                          original: result.originalImage,
-                          enhanced: result.isVideo ? result.enhancedImage : result.enhancedImage,
-                          annotated: result.isVideo ? result.annotatedPreview : result.annotatedImage,
-                          metrics: result.metrics,
-                        }
-                      });
-                    }}
-                    className="btn-secondary text-sm py-2 px-3"
-                  >
-                    Open Chat
-                  </button>
-                  <a
-                  href={(!result.isVideo && result.annotatedImage) ? result.annotatedImage : result.enhancedImage}
-                  download={result.isVideo ? 'enhanced-video.mp4' : ((!result.isVideo && result.annotatedImage) ? 'detected-image.jpg' : 'enhanced-image.jpg')}
-                  className="flex items-center space-x-2 text-sm text-gray-600 hover:text-gray-800"
-                >
-                  <span>{result.isVideo ? 'Download Enhanced Video' : ((!result.isVideo && result.annotatedImage) ? 'Download Detected Image' : 'Download Enhanced Image')}</span>
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                    <polyline strokeLinecap="round" strokeLinejoin="round" points="7,10 12,15 17,10" />
-                    <line strokeLinecap="round" x1="12" y1="15" x2="12" y2="3" />
-                  </svg>
-                  </a>
+                  {!result.isVideo && result.annotatedImage && (
+                    <button
+                      onClick={handleExplainDetection}
+                      disabled={isExplaining}
+                      className="btn-primary text-sm py-2 px-4"
+                    >
+                      {isExplaining ? 'Generating...' : '🔍 Explain Why Threat'}
+                    </button>
+                  )}
+                  {!result.isVideo && result.annotatedImage && (
+                    <button
+                      onClick={handleGenerateReport}
+                      disabled={isGeneratingReport}
+                      className="btn-secondary text-sm py-2 px-4"
+                    >
+                      {isGeneratingReport ? 'Generating...' : '📄 Generate Report'}
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -505,6 +576,96 @@ const OperationsConsole = () => {
                   className="w-full h-auto rounded-lg border border-slate-200 shadow-md"
                   src={result.enhancedImage}
                 />
+              )}
+
+              {/* Explainability Section */}
+              {explainability && explainability.explanations && explainability.explanations.length > 0 && (
+                <div className="mt-8">
+                  <h3 className={`text-xl font-semibold mb-6 text-center ${theme === 'dark' ? 'text-cyan-100' : 'text-slate-800'}`}>
+                    🧠 Threat Detection Explainability
+                  </h3>
+                  <div className="max-w-4xl mx-auto space-y-6">
+                    {explainability.explanations.map((exp, idx) => (
+                      <div key={idx} className={`p-6 rounded-lg border ${
+                        theme === 'dark' 
+                          ? 'border-slate-700 bg-slate-800/40' 
+                          : 'border-slate-200 bg-white'
+                      }`}>
+                        {/* Detection Info */}
+                        <div className="mb-4 text-center">
+                          <span className={`inline-block px-4 py-2 rounded-full text-sm font-semibold ${
+                            exp.threat_info.risk_level === 'CRITICAL' 
+                              ? 'bg-red-500 text-white'
+                              : exp.threat_info.risk_level === 'HIGH'
+                                ? 'bg-orange-500 text-white'
+                                : 'bg-yellow-500 text-black'
+                          }`}>
+                            {exp.threat_info.risk_level} RISK
+                          </span>
+                          <h4 className={`text-2xl font-bold mt-3 ${
+                            theme === 'dark' ? 'text-cyan-100' : 'text-slate-800'
+                          }`}>
+                            {exp.class.toUpperCase()} DETECTED ({exp.confidence}% Confidence)
+                          </h4>
+                        </div>
+
+                        {/* Explanation */}
+                        <div className="mb-4">
+                          <h5 className={`text-base font-semibold mb-2 ${
+                            theme === 'dark' ? 'text-cyan-300' : 'text-slate-700'
+                          }`}>Why This is a Threat:</h5>
+                          <p className={`text-sm leading-relaxed ${
+                            theme === 'dark' ? 'text-slate-300' : 'text-slate-600'
+                          }`}>
+                            {exp.explanation}
+                          </p>
+                        </div>
+
+                        <div className="grid md:grid-cols-2 gap-4">
+                          {/* Characteristics */}
+                          <div className="mb-4">
+                            <h5 className={`text-sm font-semibold mb-2 ${
+                              theme === 'dark' ? 'text-cyan-300' : 'text-slate-700'
+                            }`}>Detected Characteristics:</h5>
+                            <ul className={`text-xs space-y-1 ${
+                              theme === 'dark' ? 'text-slate-400' : 'text-slate-600'
+                            }`}>
+                              {exp.threat_info.characteristics.map((char, i) => (
+                                <li key={i}>• {char}</li>
+                              ))}
+                            </ul>
+                          </div>
+
+                          {/* Why Threat */}
+                          <div className="mb-4">
+                            <h5 className={`text-sm font-semibold mb-2 ${
+                              theme === 'dark' ? 'text-cyan-300' : 'text-slate-700'
+                            }`}>Threat Assessment:</h5>
+                            <p className={`text-xs ${
+                              theme === 'dark' ? 'text-slate-400' : 'text-slate-600'
+                            }`}>
+                              {exp.threat_info.why_threat}
+                            </p>
+                          </div>
+                        </div>
+
+                        {/* Recommended Action */}
+                        <div className={`p-4 rounded-lg mt-4 ${
+                          theme === 'dark' ? 'bg-cyan-900/20' : 'bg-cyan-50'
+                        }`}>
+                          <h5 className={`text-sm font-semibold mb-2 ${
+                            theme === 'dark' ? 'text-cyan-300' : 'text-cyan-700'
+                          }`}>⚠️ Recommended Action:</h5>
+                          <p className={`text-sm ${
+                            theme === 'dark' ? 'text-cyan-200' : 'text-cyan-800'
+                          }`}>
+                            {exp.threat_info.recommended_action}
+                          </p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
             </motion.div>
           )}

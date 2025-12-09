@@ -19,15 +19,6 @@ const Dashboard = () => {
       path: '/operations',
       color: 'from-cyan-600 to-ocean-600',
       features: ['Drag & Drop Upload', 'Real-time Processing', 'Threat Detection', 'Quality Metrics']
-    },
-    {
-      id: 'chatbot',
-      title: 'Chatbot Assistant',
-      description: 'Intelligent AI assistant for mission planning, analysis insights, and system guidance',
-      icon: MessageCircle,
-      path: '/chatbot',
-      color: 'from-ocean-600 to-navy-700',
-      features: ['Mission Planning', 'Data Analysis', 'System Help', 'Report Generation']
     }
   ];
 

@@ -307,39 +307,62 @@ const ImageEnhancementPage = () => {
               <div className="flex justify-between items-center mb-8">
                 <h2 className={`text-xl font-semibold ${theme === 'dark' ? 'text-cyan-100' : 'text-slate-800'}`}>Analysis Results</h2>
                 <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const resultData = {
-                        source: 'enhancement',
-                        isVideo: result.isVideo,
-                        original: result.isVideo ? result.originalVideo : result.originalImage,
-                        enhanced: result.isVideo ? result.enhancedVideo : result.enhancedImage,
-                        annotated: result.annotatedImage,
-                        metrics: result.metrics,
-                        paths: {
-                          enhanced: result.isVideo ? result.enhancedVideo : result.enhancedImage,
-                          annotated: result.annotatedImage,
+                  {!result.isVideo && (
+                    <button
+                      onClick={async () => {
+                        try {
+                          const response = await fetch('http://127.0.0.1:5000/generate_report', {
+                            method: 'POST',
+                            headers: {
+                              'Content-Type': 'application/json',
+                            },
+                            body: JSON.stringify({
+                              originalImage: result.originalImage,
+                              enhancedImage: result.enhancedImage,
+                              metrics: result.metrics
+                            })
+                          });
+                          
+                          if (!response.ok) {
+                            throw new Error('Failed to generate report');
+                          }
+                          
+                          const data = await response.json();
+                          
+                          // Create a download link for the PDF
+                          const link = document.createElement('a');
+                          link.href = data.report;
+                          link.download = data.filename;
+                          document.body.appendChild(link);
+                          link.click();
+                          document.body.removeChild(link);
+                        } catch (error) {
+                          console.error('Error generating report:', error);
+                          alert('Failed to generate report. Please try again.');
                         }
-                      };
-                      navigate('/chatbot', { state: { resultData } });
-                    }}
-                    className="btn-secondary text-sm py-2 px-3"
-                  >
-                    Open Chat About This Result
-                  </button>
-                  <a
-                  href={result.isVideo ? result.enhancedVideo : result.enhancedImage}
-                  download={result.isVideo ? 'enhanced-video.mp4' : 'enhanced-image.jpg'}
-                  className="flex items-center space-x-2 text-sm text-gray-600 hover:text-gray-800"
-                >
-                  <span>{result.isVideo ? 'Download Enhanced Video' : 'Download Enhanced Image'}</span>
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                    <polyline strokeLinecap="round" strokeLinejoin="round" points="7,10 12,15 17,10" />
-                    <line strokeLinecap="round" x1="12" y1="15" x2="12" y2="3" />
-                  </svg>
-                  </a>
+                      }}
+                      className="flex items-center space-x-2 btn-primary text-sm py-2 px-4"
+                    >
+                      <span>Generate Report</span>
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                      </svg>
+                    </button>
+                  )}
+                  {result.isVideo && (
+                    <a
+                      href={result.enhancedVideo}
+                      download="enhanced-video.mp4"
+                      className="flex items-center space-x-2 text-sm text-gray-600 hover:text-gray-800"
+                    >
+                      <span>Download Enhanced Video</span>
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                        <polyline strokeLinecap="round" strokeLinejoin="round" points="7,10 12,15 17,10" />
+                        <line strokeLinecap="round" x1="12" y1="15" x2="12" y2="3" />
+                      </svg>
+                    </a>
+                  )}
                 </div>
               </div>
 

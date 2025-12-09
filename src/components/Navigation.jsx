@@ -57,11 +57,6 @@ const Navigation = () => {
       icon: Image
     },
     {
-      name: 'Chatbot',
-      path: '/chatbot',
-      icon: MessageCircle
-    },
-    {
       name: 'Logs',
       path: '/logs',
       icon: FileText

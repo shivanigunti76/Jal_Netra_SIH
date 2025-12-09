@@ -1073,6 +1073,314 @@ def enhance_image():
         "file_exists": os.path.exists(file_path)
     })
 
+@app.route("/generate_report", methods=["POST"])
+def generate_report():
+    """Generate a PDF report with original and enhanced images with quality metrics"""
+    from reportlab.lib.pagesizes import letter, A4
+    from reportlab.lib.units import inch
+    from reportlab.pdfgen import canvas
+    from reportlab.lib.utils import ImageReader
+    import io
+    
+    try:
+        data = request.get_json()
+        original_image_data = data.get("originalImage")
+        enhanced_image_data = data.get("enhancedImage")
+        metrics = data.get("metrics", {})
+        
+        if not original_image_data or not enhanced_image_data:
+            return jsonify({"error": "Missing image data"}), 400
+        
+        # Create PDF in memory
+        pdf_buffer = io.BytesIO()
+        c = canvas.Canvas(pdf_buffer, pagesize=letter)
+        width, height = letter
+        
+        # Title
+        c.setFont("Helvetica-Bold", 24)
+        c.drawString(1*inch, height - 1*inch, "Image Enhancement Report")
+        
+        # Timestamp
+        c.setFont("Helvetica", 10)
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        c.drawString(1*inch, height - 1.3*inch, f"Generated on: {timestamp}")
+        
+        # Convert base64 images to PIL Images
+        def base64_to_pil(base64_str):
+            if base64_str.startswith('data:image'):
+                base64_str = base64_str.split(',')[1]
+            img_data = base64.b64decode(base64_str)
+            return Image.open(io.BytesIO(img_data))
+        
+        original_img = base64_to_pil(original_image_data)
+        enhanced_img = base64_to_pil(enhanced_image_data)
+        
+        # Calculate image dimensions to fit side by side on page
+        img_width = 3.2 * inch
+        img_height = 2.4 * inch
+        
+        # Labels for both images
+        c.setFont("Helvetica-Bold", 14)
+        c.drawString(1*inch, height - 2*inch, "Original Image")
+        c.drawString(4.5*inch, height - 2*inch, "Enhanced Image")
+        
+        # Original Image (Left side)
+        orig_temp = io.BytesIO()
+        original_img.save(orig_temp, format='PNG')
+        orig_temp.seek(0)
+        c.drawImage(ImageReader(orig_temp), 1*inch, height - 4.8*inch, 
+                    width=img_width, height=img_height, preserveAspectRatio=True)
+        
+        # Enhanced Image (Right side)
+        enh_temp = io.BytesIO()
+        enhanced_img.save(enh_temp, format='PNG')
+        enh_temp.seek(0)
+        c.drawImage(ImageReader(enh_temp), 4.5*inch, height - 4.8*inch, 
+                    width=img_width, height=img_height, preserveAspectRatio=True)
+        
+        # Quality Metrics Section
+        c.setFont("Helvetica-Bold", 16)
+        c.drawString(1*inch, height - 5.5*inch, "Quality Metrics")
+        
+        c.setFont("Helvetica", 12)
+        y_position = height - 5.9*inch
+        
+        # Display metrics
+        metric_names = {
+            "ssim": "SSIM (Structural Similarity Index)",
+            "uqim": "UQIM (Underwater Quality Image Metric)",
+            "psnr": "PSNR (Peak Signal-to-Noise Ratio)",
+            "uciqe": "UCIQE (Underwater Color Image Quality)",
+            "niqe": "NIQE (Natural Image Quality Evaluator)"
+        }
+        
+        for key, name in metric_names.items():
+            if key in metrics and metrics[key] is not None:
+                value = metrics[key]
+                if key == "psnr":
+                    display_value = f"{value:.2f} dB"
+                else:
+                    display_value = f"{value:.3f}"
+                
+                c.setFont("Helvetica-Bold", 11)
+                c.drawString(1*inch, y_position, f"{name}:")
+                c.setFont("Helvetica", 11)
+                c.drawString(4.5*inch, y_position, display_value)
+                y_position -= 0.25*inch
+        
+        # Footer
+        c.setFont("Helvetica-Oblique", 9)
+        c.drawString(1*inch, 0.5*inch, "Jal Netra - Underwater Image Enhancement System")
+        
+        # Finalize PDF
+        c.save()
+        
+        # Get PDF bytes
+        pdf_buffer.seek(0)
+        pdf_bytes = pdf_buffer.getvalue()
+        
+        # Encode to base64
+        pdf_base64 = base64.b64encode(pdf_bytes).decode('utf-8')
+        
+        return jsonify({
+            "success": True,
+            "report": f"data:application/pdf;base64,{pdf_base64}",
+            "filename": f"enhancement_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf"
+        })
+        
+    except Exception as e:
+        print(f"Error generating report: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({"error": f"Failed to generate report: {str(e)}"}), 500
+
+@app.route("/generate_detection_report", methods=["POST"])
+def generate_detection_report():
+    """Generate a PDF report with original and detected images with confidence scores and explanations"""
+    from reportlab.lib.pagesizes import letter, A4
+    from reportlab.lib.units import inch
+    from reportlab.pdfgen import canvas
+    from reportlab.lib.utils import ImageReader
+    import io
+    
+    try:
+        data = request.get_json()
+        original_image_data = data.get("originalImage")
+        detected_image_data = data.get("detectedImage")
+        detections = data.get("detections", [])
+        metrics = data.get("metrics", {})
+        
+        if not original_image_data or not detected_image_data:
+            return jsonify({"error": "Missing image data"}), 400
+        
+        # Create PDF in memory
+        pdf_buffer = io.BytesIO()
+        c = canvas.Canvas(pdf_buffer, pagesize=letter)
+        width, height = letter
+        
+        # Title
+        c.setFont("Helvetica-Bold", 24)
+        c.drawString(1*inch, height - 1*inch, "Threat Detection Report")
+        
+        # Timestamp
+        c.setFont("Helvetica", 10)
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        c.drawString(1*inch, height - 1.3*inch, f"Generated on: {timestamp}")
+        
+        # Convert base64 images to PIL Images
+        def base64_to_pil(base64_str):
+            if base64_str.startswith('data:image'):
+                base64_str = base64_str.split(',')[1]
+            elif base64_str.startswith('http'):
+                # If it's a URL, fetch it
+                import requests
+                response = requests.get(base64_str)
+                return Image.open(io.BytesIO(response.content))
+            img_data = base64.b64decode(base64_str)
+            return Image.open(io.BytesIO(img_data))
+        
+        original_img = base64_to_pil(original_image_data)
+        detected_img = base64_to_pil(detected_image_data)
+        
+        # Calculate image dimensions to fit side by side on page
+        img_width = 3.2 * inch
+        img_height = 2.4 * inch
+        
+        # Labels for both images
+        c.setFont("Helvetica-Bold", 14)
+        c.drawString(1*inch, height - 2*inch, "Original Image")
+        c.drawString(4.5*inch, height - 2*inch, "Detected Output")
+        
+        # Original Image (Left side)
+        orig_temp = io.BytesIO()
+        original_img.save(orig_temp, format='PNG')
+        orig_temp.seek(0)
+        c.drawImage(ImageReader(orig_temp), 1*inch, height - 4.8*inch, 
+                    width=img_width, height=img_height, preserveAspectRatio=True)
+        
+        # Detected Image (Right side)
+        det_temp = io.BytesIO()
+        detected_img.save(det_temp, format='PNG')
+        det_temp.seek(0)
+        c.drawImage(ImageReader(det_temp), 4.5*inch, height - 4.8*inch, 
+                    width=img_width, height=img_height, preserveAspectRatio=True)
+        
+        # Detection Results Section
+        c.setFont("Helvetica-Bold", 16)
+        c.drawString(1*inch, height - 5.5*inch, "Detection Results")
+        
+        y_position = height - 5.9*inch
+        
+        if detections and len(detections) > 0:
+            c.setFont("Helvetica-Bold", 12)
+            c.drawString(1*inch, y_position, f"Total Detections: {len(detections)}")
+            y_position -= 0.3*inch
+            
+            for idx, det in enumerate(detections, 1):
+                threat_class = det.get('class', 'Unknown')
+                confidence = det.get('confidence', 0)
+                risk_level = det.get('risk_level', 'UNKNOWN')
+                explanation = det.get('explanation', 'No explanation available')
+                
+                # Detection header
+                c.setFont("Helvetica-Bold", 11)
+                c.drawString(1*inch, y_position, f"Detection {idx}: {threat_class.upper()}")
+                y_position -= 0.2*inch
+                
+                # Confidence score
+                c.setFont("Helvetica", 10)
+                c.drawString(1.2*inch, y_position, f"Confidence: {confidence}%")
+                y_position -= 0.2*inch
+                
+                # Risk level
+                c.setFont("Helvetica-Bold", 10)
+                c.drawString(1.2*inch, y_position, f"Risk Level: {risk_level}")
+                y_position -= 0.2*inch
+                
+                # Explanation (word wrap)
+                c.setFont("Helvetica", 9)
+                max_width = 6.5 * inch
+                words = explanation.split()
+                line = ""
+                for word in words:
+                    test_line = line + word + " "
+                    if c.stringWidth(test_line, "Helvetica", 9) < max_width:
+                        line = test_line
+                    else:
+                        c.drawString(1.2*inch, y_position, line)
+                        y_position -= 0.15*inch
+                        line = word + " "
+                        if y_position < 1*inch:
+                            c.showPage()
+                            y_position = height - 1*inch
+                            c.setFont("Helvetica", 9)
+                
+                if line:
+                    c.drawString(1.2*inch, y_position, line)
+                    y_position -= 0.25*inch
+                
+                if y_position < 1*inch:
+                    c.showPage()
+                    y_position = height - 1*inch
+        else:
+            c.setFont("Helvetica", 11)
+            c.drawString(1*inch, y_position, "No threats detected in the image.")
+            y_position -= 0.3*inch
+        
+        # Quality Metrics Section (if available)
+        if metrics:
+            y_position -= 0.2*inch
+            c.setFont("Helvetica-Bold", 14)
+            c.drawString(1*inch, y_position, "Quality Metrics")
+            y_position -= 0.25*inch
+            
+            c.setFont("Helvetica", 10)
+            metric_names = {
+                "ssim": "SSIM",
+                "uqim": "UQIM",
+                "psnr": "PSNR (dB)",
+                "uciqe": "UCIQE",
+                "niqe": "NIQE"
+            }
+            
+            for key, name in metric_names.items():
+                if key in metrics and metrics[key] is not None:
+                    value = metrics[key]
+                    display_value = f"{value:.2f}" if key == "psnr" else f"{value:.3f}"
+                    c.drawString(1*inch, y_position, f"{name}: {display_value}")
+                    y_position -= 0.2*inch
+                    if y_position < 1*inch:
+                        c.showPage()
+                        y_position = height - 1*inch
+                        c.setFont("Helvetica", 10)
+        
+        # Footer
+        if y_position > 0.5*inch:
+            c.setFont("Helvetica-Oblique", 9)
+            c.drawString(1*inch, 0.5*inch, "Jal Netra - Underwater Threat Detection System")
+        
+        # Finalize PDF
+        c.save()
+        
+        # Get PDF bytes
+        pdf_buffer.seek(0)
+        pdf_bytes = pdf_buffer.getvalue()
+        
+        # Encode to base64
+        pdf_base64 = base64.b64encode(pdf_bytes).decode('utf-8')
+        
+        return jsonify({
+            "success": True,
+            "report": f"data:application/pdf;base64,{pdf_base64}",
+            "filename": f"detection_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf"
+        })
+        
+    except Exception as e:
+        print(f"Error generating detection report: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({"error": f"Failed to generate report: {str(e)}"}), 500
+
 @app.route("/enhance_detect", methods=["POST"])
 def enhance_then_detect_image():
     """Enhance an uploaded image and run threat detection on the enhanced result."""
@@ -1313,6 +1621,185 @@ def enhance_then_detect_image():
             "niqe": (round(float(niqe_val), 3) if isinstance(niqe_val, (int, float)) else None),
         },
     })
+
+@app.route("/explain_detection", methods=["POST"])
+def explain_detection():
+    """Generate Grad-CAM explainability for threat detection"""
+    try:
+        data = request.get_json()
+        image_data = data.get("image")
+        detections = data.get("detections", [])
+        
+        if not image_data:
+            return jsonify({"error": "Missing image data"}), 400
+        
+        # Convert base64 to image
+        if image_data.startswith('data:image'):
+            image_data = image_data.split(',')[1]
+        img_bytes = base64.b64decode(image_data)
+        img_array = np.frombuffer(img_bytes, dtype=np.uint8)
+        img = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
+        
+        # Save temporary image
+        backend_dir = os.path.dirname(os.path.abspath(__file__))
+        temp_dir = os.path.join(backend_dir, "temp")
+        os.makedirs(temp_dir, exist_ok=True)
+        ts = time.strftime("%Y%m%d-%H%M%S")
+        temp_path = os.path.join(temp_dir, f"explain_{ts}.jpg")
+        cv2.imwrite(temp_path, img)
+        
+        # Load YOLOv5 model for Grad-CAM
+        try:
+            weights_path = os.path.join(backend_dir, 'threat', 'weights', 'best.pt')
+            yolo_model = torch.hub.load('ultralytics/yolov5', 'custom', 
+                                       path=weights_path, force_reload=False)
+            yolo_model.eval()
+            
+            # Import Grad-CAM explainer
+            sys.path.insert(0, os.path.join(backend_dir, 'threat'))
+            from gradcam_explainer import (
+                YOLOv5GradCAM, apply_colormap, overlay_heatmap, 
+                generate_threat_explanation, get_detailed_threat_info
+            )
+            
+            # Prepare input - use file path instead of tensor for better compatibility
+            # Run detection first to get results
+            results = yolo_model(temp_path)
+            
+            # Parse detection results
+            # Results from yolov5 with file path input provide pandas format
+            try:
+                detections_df = results.pandas().xyxy[0]
+            except AttributeError:
+                # Fallback: results is raw tensor, parse manually
+                print("Warning: Got tensor results, parsing manually")
+                if isinstance(results, tuple):
+                    results = results[0]
+                
+                # Convert tensor results to dataframe-like format
+                if torch.is_tensor(results) and results.dim() == 3:
+                    results = results[0]  # Get first batch
+                
+                detections_list = []
+                if torch.is_tensor(results) and len(results) > 0:
+                    for det in results:
+                        if len(det) >= 6:
+                            detections_list.append({
+                                'xmin': det[0].item(),
+                                'ymin': det[1].item(),
+                                'xmax': det[2].item(),
+                                'ymax': det[3].item(),
+                                'confidence': det[4].item(),
+                                'class': int(det[5].item()),
+                                'name': class_names.get(int(det[5].item()), f"class_{int(det[5].item())}")
+                            })
+                
+                import pandas as pd
+                detections_df = pd.DataFrame(detections_list)
+            
+            # Prepare tensor for Grad-CAM
+            img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+            img_tensor = torch.from_numpy(img_rgb).permute(2, 0, 1).float() / 255.0
+            img_tensor = img_tensor.unsqueeze(0)
+            
+            # Class names
+            class_names = yolo_model.names if hasattr(yolo_model, 'names') else {0: 'diver', 1: 'mine', 2: 'submarine'}
+            
+            explanations = []
+            heatmap_images = []
+            
+            # Generate explanations for each detection
+            if len(detections_df) > 0:
+                # Initialize Grad-CAM (might fail, we have fallback)
+                try:
+                    gradcam = YOLOv5GradCAM(yolo_model)
+                except Exception as e:
+                    print(f"Grad-CAM initialization failed: {e}, using bbox-based heatmaps")
+                    gradcam = None
+                
+                for idx, row in detections_df.iterrows():
+                    bbox = [row['xmin'], row['ymin'], row['xmax'], row['ymax']]
+                    conf = row['confidence']
+                    cls = int(row['class'])
+                    
+                    class_name = class_names.get(cls, row['name']) if isinstance(class_names, dict) else row['name']
+                    
+                    # Generate Grad-CAM or fallback heatmap
+                    if gradcam:
+                        cam = gradcam.generate_cam(img_tensor, target_class=cls, target_bbox=bbox)
+                    else:
+                        # Create simple bbox-based heatmap
+                        h, w = img.shape[:2]
+                        cam = np.zeros((h, w), dtype=np.float32)
+                        x1, y1, x2, y2 = map(int, bbox)
+                        center_x = (x1 + x2) // 2
+                        center_y = (y1 + y2) // 2
+                        for i in range(h):
+                            for j in range(w):
+                                dist = np.sqrt((i - center_y)**2 + (j - center_x)**2)
+                                max_dist = max(abs(y2 - y1), abs(x2 - x1))
+                                if max_dist > 0:
+                                    cam[i, j] = np.exp(-(dist**2) / (2 * (max_dist / 2)**2))
+                    
+                    
+                    if cam is not None:
+                        # Apply colormap
+                        colored_cam = apply_colormap(cam)
+                        
+                        # Overlay on original image
+                        overlayed = overlay_heatmap(img.copy(), colored_cam, alpha=0.5)
+                        
+                        # Draw bounding box
+                        x1, y1, x2, y2 = map(int, bbox)
+                        cv2.rectangle(overlayed, (x1, y1), (x2, y2), (0, 255, 0), 3)
+                        label = f"{class_name}: {conf:.2f}"
+                        
+                        # Add label background
+                        (label_w, label_h), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.7, 2)
+                        cv2.rectangle(overlayed, (x1, y1 - label_h - 10), (x1 + label_w, y1), (0, 255, 0), -1)
+                        cv2.putText(overlayed, label, (x1, y1 - 5), 
+                                   cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 2)
+                        
+                        # Convert to base64
+                        _, buffer = cv2.imencode('.jpg', overlayed)
+                        heatmap_b64 = base64.b64encode(buffer).decode('utf-8')
+                        heatmap_images.append(f"data:image/jpeg;base64,{heatmap_b64}")
+                        
+                        # Generate explanation
+                        explanation_text = generate_threat_explanation(class_name, conf, cam)
+                        threat_info = get_detailed_threat_info(class_name)
+                        
+                        explanations.append({
+                            'class': class_name,
+                            'confidence': round(conf * 100, 1),
+                            'bbox': bbox if isinstance(bbox, list) else bbox.tolist(),
+                            'explanation': explanation_text,
+                            'threat_info': threat_info,
+                            'heatmap_index': idx
+                        })
+            
+            # Clean up
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            
+            return jsonify({
+                "success": True,
+                "explanations": explanations,
+                "heatmap_images": heatmap_images,
+                "total_detections": len(explanations)
+            })
+            
+        except Exception as e:
+            print(f"Error in Grad-CAM generation: {str(e)}")
+            import traceback
+            traceback.print_exc()
+            return jsonify({"error": f"Grad-CAM failed: {str(e)}"}), 500
+            
+    except Exception as e:
+        print(f"Error in explain_detection: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({"error": f"Explanation generation failed: {str(e)}"}), 500
 
 @app.route("/enhance_video", methods=["POST"])
 def enhance_video():
